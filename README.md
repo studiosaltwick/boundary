@@ -2,6 +2,8 @@
 
 # Boundary
 
+**Website:** [boundary.studiosaltwick.com](https://boundary.studiosaltwick.com/)
+
 A small macOS app that keeps work out of your time off. Outside your working hours it quits work apps, locks work folders and blocks work websites, and getting round it takes a deliberate, slightly annoying effort. Everything runs offline on your Mac.
 
 I made it to help me keep work out of my time off while I build [Saltwick](https://github.com/studiosaltwick), a combat optional game. Some background on me is at [jamesdodd.com/about](https://jamesdodd.com/about/).
