@@ -1,0 +1,124 @@
+#!/bin/bash
+# boundary: install, remove or inspect Boundary.
+#   sudo boundary install     set up the enforcer and put Boundary.app in /Applications
+#   sudo boundary uninstall   restore everything and remove it
+#   boundary status           show whether it's running and blocking
+set -euo pipefail
+
+SELF="$(readlink -f "$0")"
+PREFIX="${BOUNDARY_PREFIX:-$(cd "$(dirname "$SELF")/.." && pwd)}"
+DIR="/Library/Application Support/Boundary"
+PLIST=/Library/LaunchDaemons/local.boundary.daemon.plist
+LABEL=local.boundary.daemon
+BIN="$DIR/BoundaryAgent.app/Contents/MacOS/boundaryd"
+CMD="${1:-help}"
+
+need_root() {
+    if [[ $EUID -ne 0 ]]; then
+        echo "This needs administrator rights. Run: sudo boundary $CMD"
+        exit 1
+    fi
+}
+
+target_user() {
+    local u="${SUDO_USER:-}"
+    if [[ -z "$u" || "$u" == root ]]; then
+        echo "Run this with sudo from your own account, not as root." >&2
+        exit 1
+    fi
+    echo "$u"
+}
+
+as_user() { # run a command in the user's login session
+    local u="$1"; shift
+    launchctl asuser "$(id -u "$u")" sudo -u "$u" "$@"
+}
+
+case "$CMD" in
+install)
+    need_root
+    U="$(target_user)"
+    for b in Boundary.app BoundaryAgent.app; do
+        [[ -d "$PREFIX/$b" ]] || { echo "Can't find $PREFIX/$b"; exit 1; }
+    done
+
+    launchctl bootout "system/$LABEL" 2>/dev/null || true
+    install -d -o root -g wheel -m 755 "$DIR"
+    rm -rf "$DIR/BoundaryAgent.app" "$DIR/bin"
+    cp -R "$PREFIX/BoundaryAgent.app" "$DIR/"
+    chown -R root:wheel "$DIR/BoundaryAgent.app"
+
+    cat > "$PLIST" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$BIN</string>
+        <string>--user</string>
+        <string>$U</string>
+    </array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>StandardOutPath</key><string>/Library/Logs/Boundary.log</string>
+    <key>StandardErrorPath</key><string>/Library/Logs/Boundary.log</string>
+</dict>
+</plist>
+EOF
+    chown root:wheel "$PLIST"
+    chmod 644 "$PLIST"
+    launchctl bootstrap system "$PLIST"
+    echo "✓ Enforcer running (log: /Library/Logs/Boundary.log)"
+
+    as_user "$U" osascript -e 'quit app "Boundary"' >/dev/null 2>&1 || true
+    rm -rf /Applications/Boundary.app
+    cp -R "$PREFIX/Boundary.app" /Applications/
+    chown -R "$U":staff /Applications/Boundary.app
+    echo "✓ Boundary.app installed in /Applications"
+
+    if as_user "$U" bash -lc 'command -v claude' >/dev/null 2>&1; then
+        as_user "$U" bash -lc 'claude mcp remove boundary -s user >/dev/null 2>&1; claude mcp add boundary -s user -- /Applications/Boundary.app/Contents/MacOS/boundary-mcp >/dev/null' \
+            && echo "✓ Registered the boundary MCP server with Claude Code"
+    fi
+
+    as_user "$U" open /Applications/Boundary.app || true
+    echo "Look for the shield in your menu bar and set your working hours."
+    ;;
+
+uninstall)
+    need_root
+    U="$(target_user)"
+    launchctl bootout "system/$LABEL" 2>/dev/null || true
+    [[ -x "$BIN" ]] && "$BIN" --user "$U" --release-all || true
+    rm -f "$PLIST"
+    rm -rf "$DIR"
+    as_user "$U" osascript -e 'quit app "Boundary"' >/dev/null 2>&1 || true
+    rm -rf /Applications/Boundary.app
+    as_user "$U" bash -lc 'command -v claude >/dev/null && claude mcp remove boundary -s user >/dev/null 2>&1' || true
+    echo "✓ Removed. Folders and websites are unblocked."
+    echo "  Your settings remain in /Users/Shared/Boundary (delete it to start fresh)."
+    ;;
+
+status)
+    if launchctl print "system/$LABEL" >/dev/null 2>&1; then
+        echo "Enforcer: running"
+    else
+        echo "Enforcer: not installed (run: sudo boundary install)"
+    fi
+    if [[ -f /Users/Shared/Boundary/status.json ]]; then
+        grep -E '"(blocking|workTime|nextChange|updatedAt)"' /Users/Shared/Boundary/status.json | sed 's/^ */  /'
+    fi
+    ;;
+
+help | -h | --help)
+    sed -n '2,5p' "$SELF" | sed 's/^# \{0,1\}//'
+    ;;
+
+*)
+    echo "Unknown command: $CMD"
+    sed -n '2,5p' "$SELF" | sed 's/^# \{0,1\}//'
+    exit 2
+    ;;
+esac
