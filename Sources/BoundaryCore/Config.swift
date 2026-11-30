@@ -81,6 +81,8 @@ public struct Config: Codable, Equatable {
     // shown in the blocked alert
     public var why: String = ""
     public var intentions: [String] = []
+    /// first accidental open each day isn't a slip
+    public var forgiveAccidents: Bool = true
 
     public static let weekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
@@ -116,7 +118,8 @@ public struct Config: Codable, Equatable {
             focusWebsites: ["youtube.com", "reddit.com", "x.com", "twitter.com", "facebook.com", "instagram.com", "tiktok.com"],
             focusOff: [],
             why: "",
-            intentions: []
+            intentions: [],
+            forgiveAccidents: true
         )
     }
 }
@@ -140,6 +143,7 @@ extension Config {
         focusOff = try c.decodeIfPresent([String].self, forKey: .focusOff) ?? []
         why = try c.decodeIfPresent(String.self, forKey: .why) ?? ""
         intentions = try c.decodeIfPresent([String].self, forKey: .intentions) ?? []
+        forgiveAccidents = try c.decodeIfPresent(Bool.self, forKey: .forgiveAccidents) ?? true
     }
 }
 

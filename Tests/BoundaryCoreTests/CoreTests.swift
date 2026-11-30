@@ -144,6 +144,18 @@ final class InsightsTests: XCTestCase {
         XCTAssertEqual(r.daily.count, 14)
         XCTAssertEqual(Insights.compute([], now: d(27)).currentStreak, 0)
     }
+
+    func testFirstAccidentEachDayIsForgiven() {
+        let now = Date()
+        let one = [BoundaryEvent(.appBlocked, at: now.addingTimeInterval(-60), detail: "Slack")]
+        XCTAssertEqual(Insights.compute(one, now: now, forgiveAccidents: true).slipsThisWeek, 0)
+        XCTAssertEqual(Insights.compute(one, now: now, forgiveAccidents: true).currentStreak, 1)
+        let two = one + [BoundaryEvent(.siteBlocked, at: now.addingTimeInterval(-30), detail: "slack.com")]
+        XCTAssertEqual(Insights.compute(two, now: now, forgiveAccidents: true).slipsThisWeek, 1)
+        let unlock = [BoundaryEvent(.unlockUsed, at: now.addingTimeInterval(-60))]
+        XCTAssertEqual(Insights.compute(unlock, now: now, forgiveAccidents: true).slipsThisWeek, 1)
+        XCTAssertEqual(Insights.compute(one, now: now).slipsThisWeek, 1)
+    }
 }
 
 final class FocusTests: XCTestCase {

@@ -92,6 +92,7 @@ extension Config {
         if Phrase.normalize(unlockPhrase) != Phrase.normalize(old.unlockPhrase) { out.append("unlock phrase") }
         if unlockDurationMinutes != old.unlockDurationMinutes { out.append("unlock length") }
         if unlockDelayMinutes != old.unlockDelayMinutes { out.append("unlock wait") }
+        if forgiveAccidents != old.forgiveAccidents { out.append("slip forgiveness") }
         return out
     }
 }

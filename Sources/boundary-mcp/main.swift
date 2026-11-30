@@ -155,7 +155,7 @@ func callTool(_ name: String, _ args: JSON) throws -> String {
         """
 
     case "get_insights":
-        let r = Insights.compute(EventLog.readAll())
+        let r = Insights.compute(EventLog.readAll(), forgiveAccidents: loadConfig().forgiveAccidents)
         let daily = r.daily.map { "\(Schedule.dayKey($0.day)): \($0.slips)" }.joined(separator: ", ")
         let apps = r.topApps.map { "\($0.app) \($0.count)" }.joined(separator: ", ")
         let recent = r.recent.prefix(15).map { "\($0.at.formatted(.iso8601)) \($0.summary)" }.joined(separator: "\n")

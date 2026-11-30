@@ -45,7 +45,7 @@ final class AppModel: ObservableObject {
     func refresh() {
         now = Date()
         status = Store.read(DaemonStatus.self, from: Paths.status)
-        insights = Insights.compute(EventLog.readAll(), now: now)
+        insights = Insights.compute(EventLog.readAll(), now: now, forgiveAccidents: config.forgiveAccidents)
         if daemonRunning { endOfDay.check(status: status, model: self) }
         // mcp server etc can change things too. don't clobber edits
         if !hasChanges {

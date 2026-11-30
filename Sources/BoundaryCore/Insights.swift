@@ -33,6 +33,8 @@ public struct BoundaryEvent: Codable, Equatable {
 
     public var isFocus: Bool { context == "focus" || [.focusStarted, .focusCompleted, .focusEnded, .focusKept].contains(kind) }
     public var isSlip: Bool { !isFocus && [.appBlocked, .unlockUsed, .settingsLoosened, .siteBlocked, .extended].contains(kind) }
+    /// opened something blocked, could be a misclick
+    public var isAccident: Bool { kind == .appBlocked || kind == .siteBlocked }
     public var isWin: Bool { [.unlockCancelled, .relockedEarly].contains(kind) }
 
     public var summary: String {
@@ -97,14 +99,22 @@ public struct Insights {
 
     public init() {}
 
-    public static func compute(_ events: [BoundaryEvent], now: Date = Date(), calendar cal: Calendar = .current) -> Insights {
+    public static func compute(_ events: [BoundaryEvent], now: Date = Date(), forgiveAccidents: Bool = false, calendar cal: Calendar = .current) -> Insights {
         var r = Insights()
         let today = cal.startOfDay(for: now)
         guard let first = events.map(\.at).min() else { return r }
         let firstDay = cal.startOfDay(for: first)
 
+        // optionally the first accident each day is forgiven
+        var forgivenDays: Set<Date> = []
+        let slips = events.sorted { $0.at < $1.at }.filter { e in
+            guard e.isSlip else { return false }
+            guard forgiveAccidents, e.isAccident else { return true }
+            return !forgivenDays.insert(cal.startOfDay(for: e.at)).inserted
+        }
+
         var slipsByDay: [Date: Int] = [:]
-        for e in events where e.isSlip { slipsByDay[cal.startOfDay(for: e.at), default: 0] += 1 }
+        for e in slips { slipsByDay[cal.startOfDay(for: e.at), default: 0] += 1 }
 
         var day = firstDay
         var run = 0
@@ -118,8 +128,8 @@ public struct Insights {
 
         let weekAgo = now.addingTimeInterval(-7 * 86400)
         let twoWeeksAgo = now.addingTimeInterval(-14 * 86400)
-        r.slipsThisWeek = events.filter { $0.isSlip && $0.at > weekAgo }.count
-        r.slipsLastWeek = events.filter { $0.isSlip && $0.at > twoWeeksAgo && $0.at <= weekAgo }.count
+        r.slipsThisWeek = slips.filter { $0.at > weekAgo }.count
+        r.slipsLastWeek = slips.filter { $0.at > twoWeeksAgo && $0.at <= weekAgo }.count
         r.winsThisWeek = events.filter { $0.isWin && $0.at > weekAgo }.count
 
         if r.trackedDays < 8 { r.trend = .new }

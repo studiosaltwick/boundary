@@ -292,10 +292,19 @@ struct TimeRange: View {
 // MARK: - Panes
 
 struct InsightsPane: View {
+    @EnvironmentObject var model: AppModel
+
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
                 PaneHeader(pane: .insights)
+                Toggle(isOn: $model.config.forgiveAccidents) {
+                    Text("Forgive one accident a day")
+                    Text("Your first open of something blocked each day doesn't count as a slip.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                .toggleStyle(.switch)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 InsightsTab()
             }
             .padding(20)
