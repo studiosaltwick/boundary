@@ -30,7 +30,7 @@ struct BoundaryApp: App {
 
     private var menuIcon: String {
         guard model.daemonRunning, let s = model.status else { return "exclamationmark.shield" }
-        if s.blocking { return "lock.shield.fill" }
+        if s.anyBlocking { return "lock.shield.fill" }
         if let f = s.focus, f.until > model.now { return "scope" }
         if s.unlock?.isActive(at: model.now) == true { return "lock.open.trianglebadge.exclamationmark" }
         return "shield"
@@ -71,7 +71,7 @@ struct MenuView: View {
                 MenuInfo(text: "\(r.currentStreak)-day streak · \(r.slipsThisWeek) slip\(r.slipsThisWeek == 1 ? "" : "s") this week")
             }
             MenuRow(title: "Insights") { open(.insights) }
-            MenuRow(title: "Settings…", shortcut: "⌘,") { open(.schedule) }
+            MenuRow(title: "Settings…", shortcut: "⌘,") { openBoundary() }
                 .keyboardShortcut(",")
             MenuDivider()
             MenuRow(title: "Quit Boundary", shortcut: "⌘Q") { NSApp.terminate(nil) }
@@ -79,8 +79,13 @@ struct MenuView: View {
         }
         .padding(5)
         .frame(width: 290)
-        .onChange(of: model.status?.blocking) { _, _ in unlocking = false }
+        .onChange(of: model.status?.anyBlocking) { _, _ in unlocking = false }
         .onChange(of: model.focus == nil) { _, _ in endingFocus = false; choosingFocus = false; customisingFocus = false }
+    }
+
+    private func openBoundary() {
+        open(.insights)
+        model.boundary = model.config.boundaries.first?.id
     }
 
     private func open(_ pane: Pane) {
@@ -111,8 +116,10 @@ struct MenuView: View {
         if let u = s.unlock, u.isActive(at: model.now) {
             return ("lock.open.fill", .orange, "Unlocked", "Blocking resumes at \(u.until.formatted(timeFormat))")
         }
+        let on = s.activeBoundaries ?? []
         if s.blocking {
-            return ("lock.shield.fill", brandGreen, "Outside working hours",
+            let title = on == ["Work"] ? "Outside working hours" : on.formatted(.list(type: .and)) + " on"
+            return ("lock.shield.fill", brandGreen, title,
                     s.nextChange.map { "Blocked until \($0.formatted(dayTimeFormat))" })
         }
         if let f = model.focus {
@@ -122,8 +129,9 @@ struct MenuView: View {
             return ("scope", .purple, "Focusing", "\(what)until \(f.until.formatted(timeFormat)) · \(left) min left")
         }
         if !s.enabled { return ("shield.slash", .secondary, "Boundary is off", "Nothing is blocked") }
-        return ("briefcase.fill", .blue, "Working hours",
-                s.nextChange.map { "Blocking starts \($0.formatted(dayTimeFormat))" })
+        let next = model.activeConfig.nextBlockStart(after: model.now)
+        return ("briefcase.fill", .blue, "Nothing blocked",
+                next.map { "\($0.0.name) starts \($0.1.formatted(dayTimeFormat))" })
     }
 
     @ViewBuilder private var actions: some View {
@@ -132,7 +140,7 @@ struct MenuView: View {
             if let u = s.unlock, u.isActive(at: model.now) {
                 MenuInfo(text: "Ends in \(Int(max(1, u.until.timeIntervalSince(model.now) / 60).rounded(.up))) min")
                 MenuRow(title: "Lock Now") { model.relock() }
-            } else if s.blocking {
+            } else if s.anyBlocking {
                 if let ends = model.countdownEnds, model.countdownPurpose == .unlock {
                     countdown(ends: ends, subtitle: "Unlocking for \(durationText(c.unlockDurationMinutes))")
                 } else if unlocking {

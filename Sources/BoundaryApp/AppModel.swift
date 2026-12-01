@@ -13,7 +13,11 @@ final class AppModel: ObservableObject {
     @Published var notice: String?
     @Published private(set) var now = Date()
     @Published private(set) var insights = Insights()
-    @Published var pane: Pane? = Pane(rawValue: Int(ProcessInfo.processInfo.environment["BOUNDARY_TAB"] ?? "0") ?? 0) ?? .insights
+    @Published var pane: Pane? = Pane(rawValue: Int(ProcessInfo.processInfo.environment["BOUNDARY_TAB"] ?? "0") ?? 0) ?? .insights {
+        didSet { boundary = nil }
+    }
+    /// a boundary's page is showing instead of `pane`
+    @Published var boundary: UUID?
 
     let home = NSHomeDirectory()
     private var timer: Timer?

@@ -12,23 +12,19 @@ final class ScheduleTests: XCTestCase {
         cal.date(from: DateComponents(year: y, month: mo, day: d, hour: h, minute: mi))!
     }
 
-    var config: Config {
-        var c = Config.makeDefault()
-        c.week = [.standard, .standard, .standard, .standard, .standard, .off, .off]
-        return c
-    }
+    var config: Boundary { Boundary(name: "Work", week: Boundary.standardWeek) }
 
     func testWeekdayHours() {
         // 27th is a friday
-        XCTAssertTrue(Schedule.isWorkTime(at(2026, 11, 27, 9, 0), config: config, calendar: cal))
-        XCTAssertTrue(Schedule.isWorkTime(at(2026, 11, 27, 17, 29), config: config, calendar: cal))
-        XCTAssertFalse(Schedule.isWorkTime(at(2026, 11, 27, 17, 30), config: config, calendar: cal))
-        XCTAssertFalse(Schedule.isWorkTime(at(2026, 11, 27, 8, 59), config: config, calendar: cal))
+        XCTAssertTrue(Schedule.isWithinHours(at(2026, 11, 27, 9, 0), of: config, calendar: cal))
+        XCTAssertTrue(Schedule.isWithinHours(at(2026, 11, 27, 17, 29), of: config, calendar: cal))
+        XCTAssertFalse(Schedule.isWithinHours(at(2026, 11, 27, 17, 30), of: config, calendar: cal))
+        XCTAssertFalse(Schedule.isWithinHours(at(2026, 11, 27, 8, 59), of: config, calendar: cal))
     }
 
     func testWeekendOff() {
-        XCTAssertFalse(Schedule.isWorkTime(at(2026, 11, 28, 12), config: config, calendar: cal))
-        XCTAssertFalse(Schedule.isWorkTime(at(2026, 11, 29, 12), config: config, calendar: cal))
+        XCTAssertFalse(Schedule.isWithinHours(at(2026, 11, 28, 12), of: config, calendar: cal))
+        XCTAssertFalse(Schedule.isWithinHours(at(2026, 11, 29, 12), of: config, calendar: cal))
     }
 
     func testOverrides() {
@@ -37,17 +33,17 @@ final class ScheduleTests: XCTestCase {
             DateOverride(from: "2026-12-21", to: "2026-12-31", hours: .off, note: "Christmas"),
             DateOverride(from: "2026-11-28", to: "2026-11-28", hours: WorkHours(isWorking: true, start: TimeOfDay(10, 0), end: TimeOfDay(12, 0))),
         ]
-        XCTAssertFalse(Schedule.isWorkTime(at(2026, 12, 22, 12), config: c, calendar: cal))
-        XCTAssertTrue(Schedule.isWorkTime(at(2027, 1, 4, 12), config: c, calendar: cal))
-        XCTAssertTrue(Schedule.isWorkTime(at(2026, 11, 28, 11), config: c, calendar: cal))
-        XCTAssertFalse(Schedule.isWorkTime(at(2026, 11, 28, 13), config: c, calendar: cal))
+        XCTAssertFalse(Schedule.isWithinHours(at(2026, 12, 22, 12), of: c, calendar: cal))
+        XCTAssertTrue(Schedule.isWithinHours(at(2027, 1, 4, 12), of: c, calendar: cal))
+        XCTAssertTrue(Schedule.isWithinHours(at(2026, 11, 28, 11), of: c, calendar: cal))
+        XCTAssertFalse(Schedule.isWithinHours(at(2026, 11, 28, 13), of: c, calendar: cal))
     }
 
     func testNextChange() {
         // friday evening -> monday 9am
-        XCTAssertEqual(Schedule.nextChange(after: at(2026, 11, 27, 18), config: config, calendar: cal), at(2026, 11, 30, 9))
+        XCTAssertEqual(Schedule.nextChange(after: at(2026, 11, 27, 18), of: config, calendar: cal), at(2026, 11, 30, 9))
         // friday midday -> 17:30
-        XCTAssertEqual(Schedule.nextChange(after: at(2026, 11, 27, 12), config: config, calendar: cal), at(2026, 11, 27, 17, 30))
+        XCTAssertEqual(Schedule.nextChange(after: at(2026, 11, 27, 12), of: config, calendar: cal), at(2026, 11, 27, 17, 30))
     }
 }
 
@@ -100,12 +96,12 @@ final class LoosenTests: XCTestCase {
         let active = Config.makeDefault()
 
         var more = active
-        more.websites.append("slack.com")
-        more.apps.append(BlockedApp(name: "Slack", path: "/Applications/Slack.app"))
+        more.boundaries[0].websites.append("slack.com")
+        more.boundaries[0].apps.append(BlockedApp(name: "Slack", path: "/Applications/Slack.app"))
         XCTAssertTrue(more.isNoLooser(than: active, at: fridayEvening, calendar: cal))
 
         var fewer = active
-        fewer.websites.removeFirst()
+        fewer.boundaries[0].websites.removeFirst()
         XCTAssertFalse(fewer.isNoLooser(than: active, at: fridayEvening, calendar: cal))
 
         var off = active
@@ -113,7 +109,7 @@ final class LoosenTests: XCTestCase {
         XCTAssertFalse(off.isNoLooser(than: active, at: fridayEvening, calendar: cal))
 
         var workSaturday = active
-        workSaturday.week[5] = .standard // work resumes sooner
+        workSaturday.boundaries[0].week[5] = .standard // work resumes sooner
         XCTAssertFalse(workSaturday.isNoLooser(than: active, at: fridayEvening, calendar: cal))
 
         var longerUnlock = active
@@ -162,7 +158,10 @@ final class FocusTests: XCTestCase {
     func testOldConfigGetsDefaultDistractions() throws {
         let old = #"{"enabled":true,"week":[],"overrides":[],"apps":[],"folders":["~/x*"],"websites":["a.com"],"unlockPhrase":"p","unlockDelayMinutes":0,"unlockDurationMinutes":60}"#
         let c = try JSONDecoder().decode(Config.self, from: Data(old.utf8))
-        XCTAssertEqual(c.folders, ["~/x*"])
+        XCTAssertEqual(c.boundaries.map(\.name), ["Work"])
+        XCTAssertEqual(c.boundaries[0].folders, ["~/x*"])
+        XCTAssertEqual(c.boundaries[0].websites, ["a.com"])
+        XCTAssertEqual(c.boundaries[0].id, Boundary.workID)
         XCTAssertTrue(c.focusWebsites.contains("youtube.com"))
     }
 
@@ -200,5 +199,76 @@ final class FocusItemTests: XCTestCase {
         XCTAssertEqual(c.allFocusKeys, ["/Applications/Discord.app", "youtube.com", "reddit.com"])
         XCTAssertEqual(c.defaultFocusKeys, ["/Applications/Discord.app", "youtube.com"])
         XCTAssertEqual(c.focusName("/Applications/Discord.app"), "Discord")
+    }
+}
+
+final class BoundaryTests: XCTestCase {
+    var cal: Calendar = {
+        var c = Calendar(identifier: .gregorian)
+        c.timeZone = TimeZone(identifier: "Europe/London")!
+        return c
+    }()
+    func d(_ day: Int, _ h: Int) -> Date { cal.date(from: DateComponents(year: 2026, month: 11, day: day, hour: h))! }
+
+    // Work 9-17:30 outside, Home 9-17:30 during, Holiday off
+    func config() -> Config {
+        var c = Config.makeDefault()
+        c.boundaries += [
+            Boundary(name: "Home", enabled: true, when: .duringHours, websites: ["youtube.com"]),
+            Boundary(name: "Holiday", enabled: false, when: .always, apps: [BlockedApp(name: "Slack", path: "/Applications/Slack.app")]),
+        ]
+        return c
+    }
+
+    func testWhichBoundariesBlock() {
+        var c = config()
+        // Monday 30th, 11:00 is in hours, 20:00 isn't
+        XCTAssertEqual(c.activeBoundaries(at: d(30, 11), calendar: cal).map(\.name), ["Home"])
+        XCTAssertEqual(c.activeBoundaries(at: d(30, 20), calendar: cal).map(\.name), ["Work"])
+        c.boundaries[2].enabled = true
+        XCTAssertEqual(c.activeBoundaries(at: d(30, 11), calendar: cal).map(\.name), ["Home", "Holiday"])
+        c.enabled = false
+        XCTAssertTrue(c.activeBoundaries(at: d(30, 11), calendar: cal).isEmpty)
+    }
+
+    func testEachBoundaryHasItsOwnHours() {
+        var c = config()
+        c.boundaries[1].week = Array(repeating: WorkHours(isWorking: true, start: TimeOfDay(12, 0), end: TimeOfDay(13, 0)), count: 7)
+        XCTAssertEqual(c.activeBoundaries(at: d(30, 11), calendar: cal).map(\.name), [])
+        XCTAssertEqual(c.activeBoundaries(at: d(30, 12), calendar: cal).map(\.name), ["Home"])
+        // nothing blocking at 11, Home starts at 12
+        XCTAssertEqual(c.nextBlockStart(after: d(30, 11), calendar: cal)?.0.name, "Home")
+        XCTAssertEqual(c.nextBlockStart(after: d(30, 11), calendar: cal)?.1, d(30, 12))
+    }
+
+    func testLooseningABoundaryThatsOn() {
+        let active = config()
+        let now = d(30, 11)
+        var off = active
+        off.boundaries[1].enabled = false
+        XCTAssertFalse(off.isNoLooser(than: active, at: now, calendar: cal))
+        var fewer = active
+        fewer.boundaries[1].websites = []
+        XCTAssertFalse(fewer.isNoLooser(than: active, at: now, calendar: cal))
+        var gone = active
+        gone.boundaries.remove(at: 1)
+        XCTAssertFalse(gone.isNoLooser(than: active, at: now, calendar: cal))
+        var shorter = active
+        shorter.boundaries[1].week[0].end = TimeOfDay(12, 0)
+        XCTAssertFalse(shorter.isNoLooser(than: active, at: now, calendar: cal))
+        // Holiday and Work aren't blocking, so changing them is fine
+        var free = active
+        free.boundaries[2].apps = []
+        free.boundaries[0].websites = []
+        XCTAssertTrue(free.isNoLooser(than: active, at: now, calendar: cal))
+        var more = active
+        more.boundaries[1].websites.append("reddit.com")
+        XCTAssertTrue(more.isNoLooser(than: active, at: now, calendar: cal))
+    }
+
+    func testSavedBoundariesRoundTrip() throws {
+        let c = config()
+        let back = try JSONDecoder().decode(Config.self, from: JSONEncoder().encode(c))
+        XCTAssertEqual(back, c)
     }
 }

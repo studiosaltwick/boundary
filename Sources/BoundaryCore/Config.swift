@@ -61,14 +61,70 @@ public struct BlockedApp: Codable, Hashable, Identifiable {
     }
 }
 
-public struct Config: Codable, Equatable {
+/// a named set of things to block, with its own hours and its own switch
+public struct Boundary: Codable, Hashable, Identifiable {
+    public enum When: String, Codable, CaseIterable {
+        case outsideHours, duringHours, always
+
+        public var label: String {
+            switch self {
+            case .outsideHours: return "Outside its hours"
+            case .duringHours: return "During its hours"
+            case .always: return "All the time"
+            }
+        }
+    }
+
+    /// Work, made from settings saved before there were boundaries
+    public static let workID = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    public static let standardWeek: [WorkHours] = [.standard, .standard, .standard, .standard, .standard, .off, .off]
+
+    public var id: UUID
+    public var name: String
     public var enabled: Bool
+    public var when: When
     /// 0 = Monday ... 6 = Sunday
     public var week: [WorkHours]
+    /// beat the weekly hours
     public var overrides: [DateOverride]
     public var apps: [BlockedApp]
     public var folders: [String]
     public var websites: [String]
+
+    public init(id: UUID = UUID(), name: String, enabled: Bool = true, when: When = .outsideHours,
+                week: [WorkHours] = Boundary.standardWeek, overrides: [DateOverride] = [],
+                apps: [BlockedApp] = [], folders: [String] = [], websites: [String] = []) {
+        self.id = id
+        self.name = name
+        self.enabled = enabled
+        self.when = when
+        self.week = week
+        self.overrides = overrides
+        self.apps = apps
+        self.folders = folders
+        self.websites = websites
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Boundary"
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        when = try c.decodeIfPresent(When.self, forKey: .when) ?? .outsideHours
+        week = try c.decodeIfPresent([WorkHours].self, forKey: .week) ?? Boundary.standardWeek
+        overrides = try c.decodeIfPresent([DateOverride].self, forKey: .overrides) ?? []
+        apps = try c.decodeIfPresent([BlockedApp].self, forKey: .apps) ?? []
+        folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
+        websites = try c.decodeIfPresent([String].self, forKey: .websites) ?? []
+    }
+
+    public var isWork: Bool { id == Boundary.workID }
+}
+
+public struct Config: Codable, Equatable {
+    /// master switch
+    public var enabled: Bool
+    public var boundaries: [Boundary]
     public var unlockPhrase: String
     public var unlockDelayMinutes: Int
     public var unlockDurationMinutes: Int
@@ -86,7 +142,7 @@ public struct Config: Codable, Equatable {
 
     public static let weekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
-    public static func makeDefault() -> Config {
+    public static func defaultWork() -> Boundary {
         let candidates = [
             "/Applications/Microsoft Teams.app",
             "/Applications/Microsoft Outlook.app",
@@ -94,13 +150,9 @@ public struct Config: Codable, Equatable {
         let apps = candidates
             .filter { FileManager.default.fileExists(atPath: $0) }
             .map { BlockedApp(name: (($0 as NSString).lastPathComponent as NSString).deletingPathExtension, path: $0) }
-
-        return Config(
-            enabled: true,
-            week: [.standard, .standard, .standard, .standard, .standard, .off, .off],
-            overrides: [],
+        return Boundary(
+            id: Boundary.workID, name: "Work", enabled: true, when: .outsideHours,
             apps: apps,
-            folders: [],
             websites: [
                 "outlook.com",
                 "outlook.office.com",
@@ -110,7 +162,13 @@ public struct Config: Codable, Equatable {
                 "teams.microsoft.com",
                 "teams.live.com",
                 "teams.cloud.microsoft",
-            ],
+            ])
+    }
+
+    public static func makeDefault() -> Config {
+        Config(
+            enabled: true,
+            boundaries: [defaultWork()],
             unlockPhrase: "I am choosing to work outside my working hours",
             unlockDelayMinutes: 0,
             unlockDurationMinutes: 60,
@@ -125,16 +183,27 @@ public struct Config: Codable, Equatable {
 }
 
 extension Config {
+    private enum LegacyKeys: String, CodingKey { case week, overrides, apps, folders, websites }
+
     // lenient so old settings still load. extension keeps the memberwise init
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let d = Config.makeDefault()
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
-        week = try c.decodeIfPresent([WorkHours].self, forKey: .week) ?? d.week
-        overrides = try c.decodeIfPresent([DateOverride].self, forKey: .overrides) ?? []
-        apps = try c.decodeIfPresent([BlockedApp].self, forKey: .apps) ?? []
-        folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
-        websites = try c.decodeIfPresent([String].self, forKey: .websites) ?? []
+        if let b = try c.decodeIfPresent([Boundary].self, forKey: .boundaries) {
+            boundaries = b
+        } else {
+            // from before boundaries: the top-level lists and hours were Work
+            let l = try decoder.container(keyedBy: LegacyKeys.self)
+            let w = d.boundaries[0]
+            boundaries = [Boundary(
+                id: Boundary.workID, name: "Work", enabled: true, when: .outsideHours,
+                week: try l.decodeIfPresent([WorkHours].self, forKey: .week) ?? w.week,
+                overrides: try l.decodeIfPresent([DateOverride].self, forKey: .overrides) ?? [],
+                apps: try l.decodeIfPresent([BlockedApp].self, forKey: .apps) ?? [],
+                folders: try l.decodeIfPresent([String].self, forKey: .folders) ?? [],
+                websites: try l.decodeIfPresent([String].self, forKey: .websites) ?? [])]
+        }
         unlockPhrase = try c.decodeIfPresent(String.self, forKey: .unlockPhrase) ?? d.unlockPhrase
         unlockDelayMinutes = try c.decodeIfPresent(Int.self, forKey: .unlockDelayMinutes) ?? 0
         unlockDurationMinutes = try c.decodeIfPresent(Int.self, forKey: .unlockDurationMinutes) ?? d.unlockDurationMinutes

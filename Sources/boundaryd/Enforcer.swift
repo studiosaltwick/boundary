@@ -32,7 +32,7 @@ final class Enforcer {
 
     private var termSent: [pid_t: Date] = [:]
     private var message: (text: String, at: Date)?
-    private var lastBlocking: Bool?
+    private var lastBlocking: String?
     private var loggedStops = Set<String>()
     private var lastUnlocked = true // so a restart mid-unlock isn't counted again
     /// for the fast sweep
@@ -85,12 +85,12 @@ final class Enforcer {
         }
         let focus = state.focus
 
-        func blocking(_ c: Config) -> Bool { c.enabled && !Schedule.isWorkTime(now, config: c) && !unlocked }
+        func blocking(_ c: Config) -> [Boundary] { unlocked ? [] : c.activeBoundaries(at: now) }
 
         // loosening has to wait, or it's a way round unlocking
         var pendingWaiting = false
         if let p = pending, p != active {
-            if (blocking(active) || focus != nil) && !p.isNoLooser(than: active, at: now) {
+            if (!blocking(active).isEmpty || focus != nil) && !p.isNoLooser(than: active, at: now) {
                 pendingWaiting = true
             } else {
                 if unlocked, !p.isNoLooser(than: active, at: now), !dryRun {
@@ -102,24 +102,36 @@ final class Enforcer {
             }
         }
 
-        let isBlocking = blocking(active)
-        if isBlocking != lastBlocking {
-            log(isBlocking ? "Blocking ON" : "Blocking OFF")
-            lastBlocking = isBlocking
+        let on = blocking(active)
+        let isBlocking = !on.isEmpty
+        let names = on.map(\.name).joined(separator: ", ")
+        if names != lastBlocking {
+            log(names.isEmpty ? "Blocking OFF" : "Blocking ON: \(names)")
+            lastBlocking = names
         }
 
-        let workSites = isBlocking ? active.websites : []
+        // first boundary to block each thing gets the credit
+        var owner: [String: Boundary] = [:]
+        var workSites: [String] = [], folders: [String] = [], workApps: [BlockedApp] = []
+        for b in on {
+            for s in b.websites where owner["site:" + s] == nil { owner["site:" + s] = b; workSites.append(s) }
+            for f in b.folders where !folders.contains(f) { folders.append(f) }
+            for a in b.apps where owner["app:" + a.path] == nil { owner["app:" + a.path] = b; workApps.append(a) }
+        }
         let focusKeys = Set(focus.map { $0.items ?? active.allFocusKeys } ?? [])
         let focusSites = active.focusWebsites.filter { focusKeys.contains($0) }
         applyHosts(workSites + focusSites.filter { !workSites.contains($0) })
         attemptLock.lock()
         blockedHosts = Set(Hosts.expand(workSites))
+        hostOwner = [:]
+        for s in workSites { for h in Hosts.expand([s]) { hostOwner[h] = owner["site:" + s] } }
+        appOwner = Dictionary(workApps.compactMap { a in owner["app:" + a.path].map { ((a.path as NSString).standardizingPath, $0) } },
+                              uniquingKeysWith: { first, _ in first })
         focusHosts = Set(Hosts.expand(focusSites)).subtracting(blockedHosts)
         currentFocus = focus
         attemptLock.unlock()
-        applyFolders(isBlocking ? active.folders : [], state: &state)
+        applyFolders(folders, state: &state)
 
-        let workApps = isBlocking ? active.apps : []
         let focusApps = active.focusApps.filter { f in focusKeys.contains(f.path) && !workApps.contains { $0.path == f.path } }
         focusAppPaths = Set(focusApps.map { ($0.path as NSString).standardizingPath })
         blockedApps = workApps + focusApps
@@ -132,14 +144,16 @@ final class Enforcer {
             updatedAt: now,
             enabled: active.enabled,
             blocking: isBlocking,
-            workTime: Schedule.isWorkTime(now, config: active),
-            nextChange: Schedule.nextChange(after: now, config: active),
+            workTime: !isBlocking,
+            // blocking: when the first one stops. not: when the next one starts
+            nextChange: isBlocking ? on.compactMap { $0.nextChange(after: now) }.min() : active.nextBlockStart(after: now)?.1,
             unlock: state.unlock,
             pendingWaiting: pendingWaiting,
             lockedFolders: state.lockedFolders.map(\.path),
-            blockedSites: isBlocking ? Hosts.expand(active.websites).count : 0,
+            blockedSites: Hosts.expand(workSites).count,
             message: message?.text,
-            focus: focus
+            focus: focus,
+            activeBoundaries: on.map(\.name)
         )
         save(status, to: Paths.status)
     }
@@ -197,7 +211,7 @@ final class Enforcer {
             }
             let minutes = min(max(req.minutes ?? 30, 5), 240)
             // from block start, or now if we're past it
-            let start = Schedule.isWorkTime(now, config: config) ? (Schedule.nextChange(after: now, config: config) ?? now) : now
+            let start = config.activeBoundaries(at: now).isEmpty ? (config.nextBlockStart(after: now)?.1 ?? now) : now
             let until = start.addingTimeInterval(TimeInterval(minutes * 60))
             if let u = state.unlock, u.until >= until { break }
             state.unlock = UnlockState(requestedAt: now, readyAt: now, until: until)
@@ -335,7 +349,7 @@ final class Enforcer {
             let exeName = (path as NSString).lastPathComponent
             if loggedStops.insert(exeName).inserted { log("Stopped \(exeName) (further stops not logged until blocking ends)") }
             // only the main binary counts, helpers respawn by themselves
-            if path == t.main { recordAttempt(t.name, at: now, focus: focusAppPaths.contains(String(t.prefix.dropLast()))) }
+            if path == t.main { recordAttempt(t.name, path: String(t.prefix.dropLast()), at: now) }
         }
         termSent = termSent.filter { seen.contains($0.key) }
     }
@@ -347,6 +361,8 @@ final class Enforcer {
     private var focusHosts = Set<String>()
     private var focusAppPaths = Set<String>()
     private var currentFocus: FocusSession?
+    private var hostOwner: [String: Boundary] = [:]
+    private var appOwner: [String: Boundary] = [:]
     private var siteSeen: [String: Date] = [:]
 
     // listener threads call this
@@ -356,6 +372,7 @@ final class Enforcer {
         let isFocus = !blockedHosts.contains(host) && focusHosts.contains(host)
         let blocked = blockedHosts.contains(host) || isFocus
         let focus = currentFocus
+        let b = hostOwner[host]
         let recent = siteSeen[host].map { now.timeIntervalSince($0) < 600 } ?? false
         if blocked && !recent { siteSeen[host] = now }
         attemptLock.unlock()
@@ -363,20 +380,29 @@ final class Enforcer {
         guard blocked, !recent, !dryRun else { return }
         let display = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         let config = Store.read(Config.self, from: Paths.activeConfig) ?? Config.makeDefault()
-        let available = isFocus ? focus?.until : Schedule.nextChange(after: now, config: config)
-        save(BlockedAttempt(app: display, at: now, availableAt: available, reason: isFocus ? "focus" : nil), to: Paths.attempt)
+        let available = isFocus ? focus?.until : b.flatMap { $0.nextChange(after: now) }
+        save(BlockedAttempt(app: display, at: now, availableAt: available, reason: reason(isFocus, b)), to: Paths.attempt)
         EventLog.append(BoundaryEvent(.siteBlocked, at: now, detail: display, context: isFocus ? "focus" : nil))
         log("Blocked visit to \(display)")
     }
 
-    private func recordAttempt(_ name: String, at now: Date, focus isFocus: Bool = false) {
+    /// "focus", "boundary:Home", or nil for Work outside hours
+    private func reason(_ isFocus: Bool, _ b: Boundary?) -> String? {
+        if isFocus { return "focus" }
+        guard let b, !(b.isWork && b.when == .outsideHours) else { return nil }
+        return "boundary:" + b.name
+    }
+
+    private func recordAttempt(_ name: String, path: String, at now: Date) {
         attemptLock.lock()
         defer { attemptLock.unlock() }
         if let last = lastAttempt, last.name == name, now.timeIntervalSince(last.at) < 5 { return }
         lastAttempt = (name, now)
+        let b = appOwner[path]
+        let isFocus = b == nil && focusAppPaths.contains(path)
         let config = Store.read(Config.self, from: Paths.activeConfig) ?? Config.makeDefault()
-        let available = isFocus ? currentFocus?.until : Schedule.nextChange(after: now, config: config)
-        save(BlockedAttempt(app: name, at: now, availableAt: available, reason: isFocus ? "focus" : nil), to: Paths.attempt)
+        let available = isFocus ? currentFocus?.until : b.flatMap { $0.nextChange(after: now) }
+        save(BlockedAttempt(app: name, at: now, availableAt: available, reason: reason(isFocus, b)), to: Paths.attempt)
         EventLog.append(BoundaryEvent(.appBlocked, at: now, detail: name, context: isFocus ? "focus" : nil))
         log("Blocked attempt to open \(name)")
     }

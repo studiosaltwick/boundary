@@ -18,7 +18,9 @@ final class EndOfDayWarning {
         guard let s = status, s.enabled, s.workTime, !s.blocking, let start = s.nextChange else { return }
         if let u = s.unlock, u.until > start { return }
         let lead = start.timeIntervalSinceNow
-        guard lead > 0, lead <= TimeInterval(Self.leadMinutes * 60), shownFor != start else { return }
+        guard lead > 0, lead <= TimeInterval(Self.leadMinutes * 60), shownFor != start,
+              // only the end of a working day, not e.g. Home starting
+              model.activeConfig.nextBlockStart(after: Date())?.0.when == .outsideHours else { return }
         shownFor = start
         show(start: start, model: model)
     }

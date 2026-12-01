@@ -21,8 +21,10 @@ func saveConfig(_ c: Config) throws -> String {
     try FileManager.default.createDirectory(at: Paths.sharedDir, withIntermediateDirectories: true)
     try Store.write(c, to: Paths.pendingConfig)
     let active = Store.read(Config.self, from: Paths.activeConfig) ?? c
-    if let s = Store.read(DaemonStatus.self, from: Paths.status), s.blocking, !c.isNoLooser(than: active, at: Date()) {
-        return "Saved. It's outside work hours, so this applies when the user unlocks or at their next work period."
+    if let s = Store.read(DaemonStatus.self, from: Paths.status), s.anyBlocking, !c.isNoLooser(than: active, at: Date()) {
+        return s.blocking
+            ? "Saved. It's outside work hours, so this applies when the user unlocks or at their next work period."
+            : "Saved. A boundary that's on is affected, so this applies when it's off or the user unlocks."
     }
     return "Saved. Applies within a few seconds."
 }
@@ -91,8 +93,25 @@ func findApp(_ query: String) throws -> BlockedApp {
 let kindSchema: JSON = ["type": "string", "enum": ["app", "folder", "website"],
                         "description": "app: a macOS app name or .app path. folder: a path or glob like ~/Projects/client-*. website: a domain like slack.com."]
 
-let listSchema: JSON = ["type": "string", "enum": ["work", "focus"],
-                        "description": "work (default): blocked outside working hours. focus: distractions blocked during Focus sessions. Folders are work-only."]
+let listSchema: JSON = ["type": "string",
+                        "description": "A boundary's name (default Work; see get_status settings.boundaries), or focus for the distractions blocked during Focus sessions (no folders)."]
+
+let whenSchema: JSON = ["type": "string", "enum": ["outsideHours", "duringHours", "always"],
+                        "description": "When the boundary blocks, relative to its own hours (set with set_work_hours boundary=<name>; new boundaries start with Mon–Fri 09:00–17:30)."]
+
+func boundaryIndex(_ c: Config, _ name: String) -> Int? {
+    c.boundaries.firstIndex { $0.name.lowercased() == name.lowercased() }
+}
+
+/// a named boundary, or Work by default
+func target(_ c: Config, _ name: String?) throws -> Int {
+    let n = name?.trimmingCharacters(in: .whitespaces) ?? ""
+    if !n.isEmpty, let i = boundaryIndex(c, n) { return i }
+    if n.isEmpty || n.lowercased() == "work", let i = c.boundaries.firstIndex(where: \.isWork) ?? c.boundaries.indices.first { return i }
+    throw ToolError(message: "No boundary named '\(n)'. Boundaries: \(c.boundaries.map(\.name).joined(separator: ", ")). Create one with set_boundary.")
+}
+
+let boundarySchema: JSON = ["type": "string", "description": "Which boundary, by name. Defaults to Work."]
 
 let tools: [JSON] = [
     ["name": "get_status",
@@ -102,28 +121,30 @@ let tools: [JSON] = [
      "description": "Streaks, slips (tried to open blocked apps, used unlocks, loosened settings) and wins (cancelled or ended unlocks early), with weekly trend and recent activity.",
      "inputSchema": ["type": "object", "properties": [:]]],
     ["name": "add_block",
-     "description": "Block an app, folder or website outside work hours. For a service like Slack, add the app and its websites (e.g. slack.com, app.slack.com) separately.",
+     "description": "Block an app, folder or website in a boundary (Work by default) or the Focus list. For a service like Slack, add the app and its websites (e.g. slack.com, app.slack.com) separately.",
      "inputSchema": ["type": "object", "required": ["kind", "value"],
                      "properties": ["kind": kindSchema, "value": ["type": "string"], "list": listSchema]]],
     ["name": "remove_block",
-     "description": "Stop blocking an app, folder or website. Out of hours, this only applies after the user unlocks.",
+     "description": "Stop blocking an app, folder or website. If that boundary is blocking now, this only applies after the user unlocks.",
      "inputSchema": ["type": "object", "required": ["kind", "value"],
                      "properties": ["kind": kindSchema, "value": ["type": "string"], "list": listSchema]]],
     ["name": "start_focus",
      "description": "Start an on-demand Focus session that blocks the distraction list (any time of day). Only the user can end it early.",
      "inputSchema": ["type": "object", "required": ["minutes"], "properties": ["minutes": ["type": "integer", "minimum": 5, "maximum": 480]]]],
     ["name": "set_work_hours",
-     "description": "Set the weekly schedule for one or more days.",
+     "description": "Set a boundary's weekly hours for one or more days (Work by default). Whether it blocks inside or outside them is its 'when'.",
      "inputSchema": ["type": "object", "required": ["days", "working"],
                      "properties": [
+                        "boundary": boundarySchema,
                         "days": ["type": "string", "description": "monday … sunday, a comma list, 'weekdays', 'weekend' or 'all'"],
                         "working": ["type": "boolean"],
                         "start": ["type": "string", "description": "HH:MM, 24h"],
                         "end": ["type": "string", "description": "HH:MM, 24h"]]]],
     ["name": "add_date_override",
-     "description": "Replace the schedule for a date range: time off (working=false) or a work day with given hours.",
+     "description": "Replace a boundary's hours for a date range (Work by default): time off (working=false) or a day with given hours.",
      "inputSchema": ["type": "object", "required": ["from", "working"],
                      "properties": [
+                        "boundary": boundarySchema,
                         "from": ["type": "string", "description": "YYYY-MM-DD"],
                         "to": ["type": "string", "description": "YYYY-MM-DD, defaults to 'from'"],
                         "working": ["type": "boolean"],
@@ -137,8 +158,18 @@ let tools: [JSON] = [
      "inputSchema": ["type": "object", "properties": [
         "phrase": ["type": "string"],
         "duration_minutes": ["type": "integer", "minimum": 15, "maximum": 480]]]],
+    ["name": "set_boundary",
+     "description": "Create or change a boundary: a named block list with its own hours and on/off switch, e.g. Home blocking YouTube during work hours, or Holiday blocking work apps all the time. Add things to it with add_block list=<name>. Turning one off while it's blocking waits for an unlock.",
+     "inputSchema": ["type": "object", "required": ["name"], "properties": [
+        "name": ["type": "string"],
+        "enabled": ["type": "boolean"],
+        "when": whenSchema,
+        "rename": ["type": "string"]]]],
+    ["name": "delete_boundary",
+     "description": "Delete a boundary besides Work. If it's blocking, this waits for an unlock.",
+     "inputSchema": ["type": "object", "required": ["name"], "properties": ["name": ["type": "string"]]]],
     ["name": "set_enabled",
-     "description": "Turn Boundary on or off entirely. Turning it off out of hours waits for an unlock.",
+     "description": "Turn every boundary on or off at once. Turning it off while something is blocked waits for an unlock.",
      "inputSchema": ["type": "object", "required": ["enabled"], "properties": ["enabled": ["type": "boolean"]]]],
 ]
 
@@ -176,10 +207,19 @@ func callTool(_ name: String, _ args: JSON) throws -> String {
     case "add_block", "remove_block":
         let kind = try str(args, "kind"), value = try str(args, "value")
         let adding = name == "add_block"
-        let focus = (args["list"] as? String) == "focus"
-        let appsPath: WritableKeyPath<Config, [BlockedApp]> = focus ? \.focusApps : \.apps
-        let sitesPath: WritableKeyPath<Config, [String]> = focus ? \.focusWebsites : \.websites
-        let listName = focus ? " to distractions" : ""
+        let list = (args["list"] as? String)?.trimmingCharacters(in: .whitespaces).lowercased() ?? "work"
+        let focus = list == "focus"
+        var appsPath: WritableKeyPath<Config, [BlockedApp]> = \.focusApps
+        var sitesPath: WritableKeyPath<Config, [String]> = \.focusWebsites
+        var foldersPath: WritableKeyPath<Config, [String]> = \.focusWebsites // unused for focus
+        var listName = " to distractions"
+        if !focus {
+            let i = try target(c, list)
+            appsPath = \.boundaries[i].apps
+            sitesPath = \.boundaries[i].websites
+            foldersPath = \.boundaries[i].folders
+            listName = " to \(c.boundaries[i].name)"
+        }
         switch kind {
         case "app":
             if adding {
@@ -193,16 +233,16 @@ func callTool(_ name: String, _ args: JSON) throws -> String {
             guard c[keyPath: appsPath].count < before else { return "No blocked app named '\(value)'." }
             return "Removed app \(value). " + (try saveConfig(c))
         case "folder":
-            if focus { throw ToolError(message: "Folders can only be blocked outside working hours, not in Focus.") }
+            if focus { throw ToolError(message: "Folders can't be blocked in Focus.") }
             let pattern = Folders.toTilde((value as NSString).standardizingPath, home: home)
             if adding {
-                guard !c.folders.contains(pattern) else { return "\(pattern) is already blocked." }
+                guard !c[keyPath: foldersPath].contains(pattern) else { return "\(pattern) is already blocked." }
                 let n = Folders.matches(pattern, home: home).count
-                c.folders.append(pattern)
-                return "Added folder pattern \(pattern) (matches \(n) folder\(n == 1 ? "" : "s") now). " + (try saveConfig(c))
+                c[keyPath: foldersPath].append(pattern)
+                return "Added folder pattern \(pattern)\(listName) (matches \(n) folder\(n == 1 ? "" : "s") now). " + (try saveConfig(c))
             }
-            guard c.folders.contains(pattern) else { return "No blocked folder pattern '\(pattern)'. Current: \(c.folders)" }
-            c.folders.removeAll { $0 == pattern }
+            guard c[keyPath: foldersPath].contains(pattern) else { return "No blocked folder pattern '\(pattern)'. Current: \(c[keyPath: foldersPath])" }
+            c[keyPath: foldersPath].removeAll { $0 == pattern }
             return "Removed folder pattern \(pattern). " + (try saveConfig(c))
         case "website":
             guard let host = Hosts.normalize(value) else { throw ToolError(message: "'\(value)' isn't a domain.") }
@@ -225,18 +265,20 @@ func callTool(_ name: String, _ args: JSON) throws -> String {
         return "Focus started for \(minutes) minutes. Distractions are blocked until then."
 
     case "set_work_hours":
+        let b = try target(c, args["boundary"] as? String)
         let idx = try days(try str(args, "days"))
         let working = args["working"] as? Bool ?? true
         for i in idx {
-            c.week[i].isWorking = working
-            if let s = args["start"] as? String { c.week[i].start = try time(s) }
-            if let e = args["end"] as? String { c.week[i].end = try time(e) }
-            if working, c.week[i].end <= c.week[i].start { throw ToolError(message: "End must be after start.") }
+            c.boundaries[b].week[i].isWorking = working
+            if let s = args["start"] as? String { c.boundaries[b].week[i].start = try time(s) }
+            if let e = args["end"] as? String { c.boundaries[b].week[i].end = try time(e) }
+            if working, c.boundaries[b].week[i].end <= c.boundaries[b].week[i].start { throw ToolError(message: "End must be after start.") }
         }
+        let week = c.boundaries[b].week
         let summary = idx.map { i in
-            "\(Config.weekdayNames[i]): " + (c.week[i].isWorking ? "\(c.week[i].start.display)–\(c.week[i].end.display)" : "off")
+            "\(Config.weekdayNames[i]): " + (week[i].isWorking ? "\(week[i].start.display)–\(week[i].end.display)" : "off")
         }.joined(separator: ", ")
-        return summary + ". " + (try saveConfig(c))
+        return "\(c.boundaries[b].name) hours: " + summary + ". " + (try saveConfig(c))
 
     case "add_date_override":
         let from = try day(try str(args, "from"))
@@ -246,20 +288,50 @@ func callTool(_ name: String, _ args: JSON) throws -> String {
         if let s = args["start"] as? String { hours.start = try time(s) }
         if let e = args["end"] as? String { hours.end = try time(e) }
         let o = DateOverride(from: from, to: to, hours: hours, note: args["note"] as? String ?? "")
-        c.overrides.append(o)
-        return "Added \(hours.isWorking ? "work" : "time off") \(from)…\(to) (id \(o.id)). " + (try saveConfig(c))
+        let b = try target(c, args["boundary"] as? String)
+        c.boundaries[b].overrides.append(o)
+        return "\(c.boundaries[b].name): added \(hours.isWorking ? "work" : "time off") \(from)…\(to) (id \(o.id)). " + (try saveConfig(c))
 
     case "remove_date_override":
         let id = try str(args, "id")
-        let before = c.overrides.count
-        c.overrides.removeAll { $0.id.uuidString.lowercased() == id.lowercased() }
-        guard c.overrides.count < before else { return "No override with id \(id)." }
+        let before = c.boundaries.map(\.overrides.count).reduce(0, +)
+        for i in c.boundaries.indices { c.boundaries[i].overrides.removeAll { $0.id.uuidString.lowercased() == id.lowercased() } }
+        guard c.boundaries.map(\.overrides.count).reduce(0, +) < before else { return "No override with id \(id)." }
         return "Removed. " + (try saveConfig(c))
 
     case "set_unlock_rules":
         if let p = args["phrase"] as? String, !p.isEmpty { c.unlockPhrase = p }
         if let d = args["duration_minutes"] as? Int { c.unlockDurationMinutes = min(max(d, 15), 480) }
         return "Unlock lasts \(c.unlockDurationMinutes) min. " + (try saveConfig(c))
+
+    case "set_boundary":
+        let name = try str(args, "name")
+        var when: Boundary.When?
+        if let w = args["when"] as? String {
+            guard let v = Boundary.When(rawValue: w) else { throw ToolError(message: "when must be outsideHours, duringHours or always") }
+            when = v
+        }
+        let i: Int
+        var created = false
+        if let found = boundaryIndex(c, name) { i = found } else {
+            c.boundaries.append(Boundary(name: name, enabled: false))
+            i = c.boundaries.count - 1
+            created = true
+        }
+        if let w = when { c.boundaries[i].when = w }
+        if let e = args["enabled"] as? Bool { c.boundaries[i].enabled = e }
+        if let r = (args["rename"] as? String)?.trimmingCharacters(in: .whitespaces), !r.isEmpty {
+            guard boundaryIndex(c, r) == nil || boundaryIndex(c, r) == i else { throw ToolError(message: "There's already a boundary called \(r).") }
+            c.boundaries[i].name = r
+        }
+        let b = c.boundaries[i]
+        return "\(created ? "Created" : "Updated") \(b.name): \(b.enabled ? "on" : "off"), blocks \(b.when.label.lowercased()). " + (try saveConfig(c))
+
+    case "delete_boundary":
+        let name = try str(args, "name")
+        guard let i = boundaryIndex(c, name) else { return "No boundary named '\(name)'." }
+        c.boundaries.remove(at: i)
+        return "Deleted \(name). " + (try saveConfig(c))
 
     case "set_enabled":
         c.enabled = args["enabled"] as? Bool ?? true

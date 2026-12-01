@@ -4,7 +4,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum Pane: Int, CaseIterable, Identifiable {
-    case insights, profile, schedule, timeOff, apps, folders, websites, focusApps, focusWebsites, unlocking
+    case insights, profile, focusApps, focusWebsites, unlocking
 
     var id: Int { rawValue }
 
@@ -12,11 +12,6 @@ enum Pane: Int, CaseIterable, Identifiable {
         switch self {
         case .insights: return "Insights"
         case .profile: return "You"
-        case .schedule: return "Working Hours"
-        case .timeOff: return "Time Off"
-        case .apps: return "Apps"
-        case .folders: return "Folders"
-        case .websites: return "Websites"
         case .focusApps: return "Distracting Apps"
         case .focusWebsites: return "Distracting Sites"
         case .unlocking: return "Unlocking"
@@ -27,11 +22,6 @@ enum Pane: Int, CaseIterable, Identifiable {
         switch self {
         case .insights: return "flame.fill"
         case .profile: return "person.fill"
-        case .schedule: return "clock.fill"
-        case .timeOff: return "beach.umbrella.fill"
-        case .apps: return "square.grid.2x2.fill"
-        case .folders: return "folder.fill"
-        case .websites: return "globe"
         case .focusApps: return "app.badge.fill"
         case .focusWebsites: return "play.rectangle.fill"
         case .unlocking: return "key.fill"
@@ -42,11 +32,6 @@ enum Pane: Int, CaseIterable, Identifiable {
         switch self {
         case .insights: return .orange
         case .profile: return .yellow
-        case .schedule: return .blue
-        case .timeOff: return .teal
-        case .apps: return .indigo
-        case .folders: return .cyan
-        case .websites: return .green
         case .focusApps: return .purple
         case .focusWebsites: return .pink
         case .unlocking: return .gray
@@ -57,11 +42,6 @@ enum Pane: Int, CaseIterable, Identifiable {
         switch self {
         case .insights: return "Your streaks, slips and wins. A slip is opening something blocked or unlocking out of hours."
         case .profile: return "What you'd rather be doing. When you hit a block, Boundary reminds you."
-        case .schedule: return "When you're working. Outside these hours, everything you choose to block is blocked."
-        case .timeOff: return "Holidays, leave or unusual days. These dates replace your weekly hours."
-        case .apps: return "These apps close as soon as they open outside working hours."
-        case .folders: return "These folders can't be opened outside working hours."
-        case .websites: return "These sites are blocked in every browser outside working hours."
         case .focusApps: return "Apps that pull you away. Switched-on apps close during Focus sessions; use Block for to block one on its own."
         case .focusWebsites: return "Sites that pull you away. Switched-on sites are blocked during Focus sessions; use Block for to block one on its own."
         case .unlocking: return "How you get access when you really need it."
@@ -84,16 +64,31 @@ struct SettingsIcon: View {
     }
 }
 
+enum SidebarItem: Hashable {
+    case pane(Pane)
+    case boundary(UUID)
+}
+
 struct SettingsView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
         // not NavigationSplitView: in a menu bar app it ends up under the traffic lights
         HStack(spacing: 0) {
-            List(selection: $model.pane) {
+            List(selection: selection) {
                 Section("Overview") { row(.insights); row(.profile) }
-                Section("When") { row(.schedule); row(.timeOff) }
-                Section("What to Block") { row(.apps); row(.folders); row(.websites) }
+                Section("Boundaries") {
+                    ForEach(model.config.boundaries) { b in
+                        Label { Text(b.name).foregroundStyle(b.enabled ? .primary : .secondary) } icon: {
+                            SettingsIcon(symbol: BoundaryPane.symbol(b.when), color: b.enabled ? .brown : .gray)
+                        }
+                        .tag(SidebarItem.boundary(b.id))
+                    }
+                    Button { addBoundary() } label: {
+                        Label { Text("Add Boundary") } icon: { SettingsIcon(symbol: "plus", color: .gray) }
+                    }
+                    .buttonStyle(.plain)
+                }
                 Section("Focus") { row(.focusApps); row(.focusWebsites) }
                 Section { row(.unlocking) }
             }
@@ -102,7 +97,9 @@ struct SettingsView: View {
 
             Divider()
 
-            detail(model.pane ?? .insights)
+            Group {
+                if let id = model.boundary { BoundaryPane(id: id) } else { detail(model.pane ?? .insights) }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .safeAreaInset(edge: .bottom, spacing: 0) { SaveBar() }
         }
@@ -111,18 +108,33 @@ struct SettingsView: View {
 
     private func row(_ p: Pane) -> some View {
         Label { Text(p.title) } icon: { SettingsIcon(symbol: p.symbol, color: p.color) }
-            .tag(p)
+            .tag(SidebarItem.pane(p))
+    }
+
+    private var selection: Binding<SidebarItem?> {
+        Binding(
+            get: { model.boundary.map(SidebarItem.boundary) ?? model.pane.map(SidebarItem.pane) },
+            set: {
+                switch $0 {
+                case .pane(let p): model.pane = p
+                case .boundary(let id): model.boundary = id
+                case nil: break
+                }
+            })
+    }
+
+    private func addBoundary() {
+        let taken = Set(model.config.boundaries.map(\.name))
+        let name = ["Work", "Home", "Holiday", "Weekend"].first { !taken.contains($0) } ?? "Boundary \(model.config.boundaries.count + 1)"
+        let b = Boundary(name: name, enabled: false, when: name == "Home" ? .duringHours : name == "Holiday" ? .always : .outsideHours)
+        model.config.boundaries.append(b)
+        model.boundary = b.id
     }
 
     @ViewBuilder private func detail(_ p: Pane) -> some View {
         switch p {
         case .insights: InsightsPane()
         case .profile: ProfilePane()
-        case .schedule: SchedulePane()
-        case .timeOff: TimeOffPane()
-        case .apps: AppsPane()
-        case .folders: FoldersPane()
-        case .websites: WebsitesPane()
         case .focusApps: AppsPane(pane: .focusApps, list: \.focusApps)
         case .focusWebsites: WebsitesPane(pane: .focusWebsites, list: \.focusWebsites)
         case .unlocking: UnlockingPane()
@@ -178,18 +190,18 @@ struct SaveBar: View {
 
     private var message: (String, Color, String)? {
         if let n = model.notice { return ("exclamationmark.triangle.fill", .orange, n) }
-        let when = model.status?.nextChange.map { $0.formatted(.dateTime.weekday(.abbreviated).hour().minute()) } ?? "work starts"
+        let when = model.status?.nextChange.map { $0.formatted(.dateTime.weekday(.abbreviated).hour().minute()) } ?? "it's off"
         if model.hasChanges {
             let looser = !model.config.isNoLooser(than: model.activeConfig, at: model.now)
             if model.status?.blocking == true && looser {
-                return ("lock.fill", .orange, "Saving now? This loosens your boundary, so it won't apply until \(when) or you unlock.")
+                return ("lock.fill", .orange, "Saving now? This loosens a boundary that's on, so it won't apply until \(when) or you unlock.")
             }
             return ("pencil.circle.fill", .accentColor, "You have unsaved changes.")
         }
         if model.status?.pendingWaiting == true {
             let list = model.savedConfig.changes(from: model.activeConfig)
             let what = list.isEmpty ? "A saved change" : list.prefix(3).joined(separator: ", ").prefix(1).uppercased() + list.prefix(3).joined(separator: ", ").dropFirst()
-            return ("clock.fill", .orange, "\(what): waiting until \(when). Changes that loosen your boundary only apply in working hours or while unlocked.")
+            return ("clock.fill", .orange, "\(what): waiting until \(when). Changes that loosen a boundary only apply while it's off or you're unlocked.")
         }
         if !model.daemonRunning {
             return ("exclamationmark.triangle.fill", .orange, "The enforcer isn't running, so nothing is blocked. Run: sudo boundary install")
@@ -404,98 +416,10 @@ struct FlowLayout: Layout {
     }
 }
 
-struct SchedulePane: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        Form {
-            Section { PaneHeader(pane: .schedule) }
-            Section {
-                Toggle(isOn: $model.config.enabled) {
-                    Text("Boundary")
-                    Text(model.config.enabled ? "Blocking outside working hours" : "Off: nothing is blocked")
-                }
-            }
-            Section("Weekly hours") {
-                ForEach(0..<7, id: \.self) { i in
-                    HStack {
-                        Text(Config.weekdayNames[i])
-                        Spacer()
-                        if model.config.week[i].isWorking {
-                            TimeRange(hours: $model.config.week[i])
-                        } else {
-                            Text("Not working").foregroundStyle(.secondary)
-                        }
-                        Toggle(Config.weekdayNames[i], isOn: $model.config.week[i].isWorking)
-                            .labelsHidden()
-                            .toggleStyle(.switch)
-                            .controlSize(.small)
-                            .padding(.leading, 8)
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-}
-
-struct TimeOffPane: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        Form {
-            Section { PaneHeader(pane: .timeOff) }
-            Section {
-                if model.config.overrides.isEmpty {
-                    EmptyRow(text: "No time off or special days")
-                }
-                ForEach($model.config.overrides) { $o in
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            DatePicker("From", selection: dayBinding($o.from), displayedComponents: .date)
-                                .labelsHidden()
-                            Text("to").foregroundStyle(.secondary)
-                            DatePicker("To", selection: dayBinding($o.to),
-                                       in: (Schedule.date(fromKey: o.from) ?? .distantPast)..., displayedComponents: .date)
-                                .labelsHidden()
-                            Spacer()
-                            RemoveButton { model.config.overrides.removeAll { $0.id == o.id } }
-                        }
-                        HStack {
-                            Picker("Type", selection: $o.hours.isWorking) {
-                                Text("Day off").tag(false)
-                                Text("Working").tag(true)
-                            }
-                            .labelsHidden()
-                            .fixedSize()
-                            if o.hours.isWorking { TimeRange(hours: $o.hours) }
-                            TextField("Note", text: $o.note, prompt: Text("Note, e.g. Annual leave"))
-                                .labelsHidden()
-                        }
-                    }
-                    .padding(.vertical, 4)
-                }
-            } footer: {
-                HStack {
-                    Spacer()
-                    Button("Add Work Day") { add(working: true) }
-                    Button("Add Time Off") { add(working: false) }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func add(working: Bool) {
-        let today = Schedule.dayKey(Date())
-        model.config.overrides.append(DateOverride(from: today, to: today, hours: WorkHours(isWorking: working)))
-    }
-}
-
 struct AppsPane: View {
     @EnvironmentObject var model: AppModel
-    var pane: Pane = .apps
-    var list: WritableKeyPath<Config, [BlockedApp]> = \.apps
+    var pane: Pane
+    var list: WritableKeyPath<Config, [BlockedApp]>
 
     var body: some View {
         Form {
@@ -511,7 +435,7 @@ struct AppsPane: View {
                             Text(app.path).font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if pane != .apps { FocusControls(key: app.path) }
+                        FocusControls(key: app.path)
                         RemoveButton { model.config[keyPath: list].removeAll { $0.id == app.id } }
                     }
                 }
@@ -534,85 +458,10 @@ struct AppsPane: View {
     }
 }
 
-struct FoldersPane: View {
-    @EnvironmentObject var model: AppModel
-    @State private var draft = ""
-
-    var body: some View {
-        Form {
-            Section { PaneHeader(pane: .folders) }
-            Section {
-                if model.config.folders.isEmpty { EmptyRow(text: "No folders blocked") }
-                ForEach(model.config.folders, id: \.self) { pattern in
-                    let matches = Folders.matches(pattern, home: model.home)
-                    HStack(spacing: 10) {
-                        Image(nsImage: NSWorkspace.shared.icon(for: .folder))
-                            .resizable().frame(width: 32, height: 32)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(pattern).font(.body.monospaced())
-                            Text(summary(matches))
-                                .font(.caption)
-                                .foregroundStyle(matches.isEmpty ? Color.orange : Color.secondary)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        Spacer()
-                        RemoveButton { model.config.folders.removeAll { $0 == pattern } }
-                    }
-                    .help(matches.map { Folders.toTilde($0, home: model.home) }.joined(separator: "\n"))
-                }
-            } footer: {
-                HStack { Spacer(); Button("Choose Folder…", action: pick) }
-            }
-            Section {
-                HStack {
-                    TextField("Pattern", text: $draft, prompt: Text("~/Projects/client-*"))
-                        .labelsHidden()
-                        .font(.body.monospaced())
-                        .onSubmit(add)
-                    Button("Add", action: add).disabled(draft.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            } header: {
-                Text("Add by pattern")
-            } footer: {
-                Text("Use * to match many folders at once, e.g. every folder starting with “client-”.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func summary(_ matches: [String]) -> String {
-        if matches.isEmpty { return "Doesn't match any folders yet" }
-        let names = matches.prefix(3).map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")
-        return matches.count > 3 ? "\(matches.count) folders: \(names)…" : "\(matches.count) folder\(matches.count == 1 ? "" : "s"): \(names)"
-    }
-
-    private func add() {
-        let p = draft.trimmingCharacters(in: .whitespaces)
-        guard !p.isEmpty, !model.config.folders.contains(p) else { return }
-        model.config.folders.append(p)
-        draft = ""
-    }
-
-    private func pick() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.allowsMultipleSelection = true
-        panel.directoryURL = URL(fileURLWithPath: model.home)
-        guard panel.runModal() == .OK else { return }
-        for url in panel.urls {
-            let p = Folders.toTilde(url.path, home: model.home)
-            if !model.config.folders.contains(p) { model.config.folders.append(p) }
-        }
-    }
-}
-
 struct WebsitesPane: View {
     @EnvironmentObject var model: AppModel
-    var pane: Pane = .websites
-    var list: WritableKeyPath<Config, [String]> = \.websites
+    var pane: Pane
+    var list: WritableKeyPath<Config, [String]>
     @State private var draft = ""
 
     var body: some View {
@@ -629,7 +478,7 @@ struct WebsitesPane: View {
                             Text(verbatim: "Also blocks www.\(site)").font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
-                        if pane != .websites { FocusControls(key: site) }
+                        FocusControls(key: site)
                         RemoveButton { model.config[keyPath: list].removeAll { $0 == site } }
                     }
                 }
@@ -683,6 +532,10 @@ struct UnlockingPane: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("App") {
+                Toggle(isOn: $model.config.enabled) {
+                    Text("Boundaries")
+                    Text(model.config.enabled ? "On: each boundary blocks by its own switch and hours" : "Off: nothing is blocked")
+                }
                 Toggle("Open Boundary at login", isOn: Binding(get: { model.opensAtLogin }, set: { model.opensAtLogin = $0 }))
             }
         }
@@ -690,3 +543,212 @@ struct UnlockingPane: View {
     }
 }
 
+
+struct BoundaryPane: View {
+    @EnvironmentObject var model: AppModel
+    let id: UUID
+    @State private var siteDraft = ""
+    @State private var folderDraft = ""
+
+    static func symbol(_ w: Boundary.When) -> String {
+        switch w {
+        case .outsideHours: return "moon.fill"
+        case .duringHours: return "sun.max.fill"
+        case .always: return "shield.fill"
+        }
+    }
+
+    var body: some View {
+        if let i = model.config.boundaries.firstIndex(where: { $0.id == id }) {
+            form($model.config.boundaries[i])
+        } else {
+            EmptyRow(text: "This boundary was removed.")
+        }
+    }
+
+    private func form(_ b: Binding<Boundary>) -> some View {
+        Form {
+            Section {
+                VStack(spacing: 8) {
+                    SettingsIcon(symbol: Self.symbol(b.wrappedValue.when), color: .brown, size: 52)
+                    TextField("Name", text: b.name)
+                        .font(.title2.bold())
+                        .multilineTextAlignment(.center)
+                        .textFieldStyle(.plain)
+                    Text("Its own hours and its own list of things to block.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            Section {
+                Toggle(isOn: b.enabled) {
+                    Text("On")
+                    Text(b.wrappedValue.enabled ? "Blocking " + b.wrappedValue.when.label.lowercased() : "Off: this boundary blocks nothing")
+                }
+                Picker("Blocks", selection: b.when) {
+                    ForEach(Boundary.When.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+            } footer: {
+                Text("Unlocking lifts every boundary.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            if b.wrappedValue.when != .always {
+                Section("Hours") {
+                    ForEach(0..<7, id: \.self) { i in
+                        HStack {
+                            Text(Config.weekdayNames[i])
+                            Spacer()
+                            if b.wrappedValue.week[i].isWorking {
+                                TimeRange(hours: b.week[i])
+                            } else {
+                                Text("None").foregroundStyle(.secondary)
+                            }
+                            Toggle(Config.weekdayNames[i], isOn: b.week[i].isWorking)
+                                .labelsHidden()
+                                .toggleStyle(.switch)
+                                .controlSize(.small)
+                                .padding(.leading, 8)
+                        }
+                    }
+                }
+                Section {
+                    if b.wrappedValue.overrides.isEmpty { EmptyRow(text: "No special days") }
+                    ForEach(b.overrides) { $o in
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                DatePicker("From", selection: dayBinding($o.from), displayedComponents: .date).labelsHidden()
+                                Text("to").foregroundStyle(.secondary)
+                                DatePicker("To", selection: dayBinding($o.to),
+                                           in: (Schedule.date(fromKey: o.from) ?? .distantPast)..., displayedComponents: .date)
+                                    .labelsHidden()
+                                Spacer()
+                                RemoveButton { b.wrappedValue.overrides.removeAll { $0.id == o.id } }
+                            }
+                            HStack {
+                                Picker("Type", selection: $o.hours.isWorking) {
+                                    Text("No hours").tag(false)
+                                    Text("Hours").tag(true)
+                                }
+                                .labelsHidden()
+                                .fixedSize()
+                                if o.hours.isWorking { TimeRange(hours: $o.hours) }
+                                TextField("Note", text: $o.note, prompt: Text("Note, e.g. Annual leave")).labelsHidden()
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: {
+                    Text("Special days")
+                } footer: {
+                    HStack {
+                        Text("Holidays or unusual days. These replace the weekly hours.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button("Add Day") {
+                            let today = Schedule.dayKey(Date())
+                            b.wrappedValue.overrides.append(DateOverride(from: today, to: today, hours: WorkHours(isWorking: false)))
+                        }
+                    }
+                }
+            }
+
+            Section("Apps") {
+                if b.wrappedValue.apps.isEmpty { EmptyRow(text: "No apps") }
+                ForEach(b.wrappedValue.apps) { app in
+                    HStack(spacing: 10) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 24, height: 24)
+                        Text(app.name)
+                        Spacer()
+                        RemoveButton { b.wrappedValue.apps.removeAll { $0.id == app.id } }
+                    }
+                }
+                HStack { Spacer(); Button("Add App…") { pickApps(b) } }
+            }
+
+            Section("Websites") {
+                if b.wrappedValue.websites.isEmpty { EmptyRow(text: "No websites") }
+                ForEach(b.wrappedValue.websites, id: \.self) { site in
+                    HStack {
+                        Image(systemName: "globe").foregroundStyle(.secondary)
+                        Text(site)
+                        Spacer()
+                        RemoveButton { b.wrappedValue.websites.removeAll { $0 == site } }
+                    }
+                }
+                HStack {
+                    TextField("Website", text: $siteDraft, prompt: Text("example.com")).labelsHidden()
+                        .onSubmit { addSite(b) }
+                    Button("Add") { addSite(b) }.disabled(Hosts.normalize(siteDraft) == nil)
+                }
+            }
+
+            Section("Folders") {
+                if b.wrappedValue.folders.isEmpty { EmptyRow(text: "No folders") }
+                ForEach(b.wrappedValue.folders, id: \.self) { pattern in
+                    HStack {
+                        Image(systemName: "folder").foregroundStyle(.secondary)
+                        Text(pattern).font(.body.monospaced())
+                        Spacer()
+                        RemoveButton { b.wrappedValue.folders.removeAll { $0 == pattern } }
+                    }
+                }
+                HStack {
+                    TextField("Pattern", text: $folderDraft, prompt: Text("~/Projects/client-*")).labelsHidden()
+                        .font(.body.monospaced())
+                        .onSubmit { addFolder(b) }
+                    Button("Add") { addFolder(b) }.disabled(folderDraft.trimmingCharacters(in: .whitespaces).isEmpty)
+                    Button("Choose…") { pickFolders(b) }
+                }
+            }
+
+            Section {
+                HStack {
+                    Spacer()
+                    Button("Delete Boundary", role: .destructive) {
+                        model.config.boundaries.removeAll { $0.id == id }
+                        model.pane = .insights
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+    }
+
+    private func addSite(_ b: Binding<Boundary>) {
+        guard let host = Hosts.normalize(siteDraft), !b.wrappedValue.websites.contains(host) else { return }
+        b.wrappedValue.websites.append(host)
+        siteDraft = ""
+    }
+
+    private func addFolder(_ b: Binding<Boundary>) {
+        let p = folderDraft.trimmingCharacters(in: .whitespaces)
+        guard !p.isEmpty, !b.wrappedValue.folders.contains(p) else { return }
+        b.wrappedValue.folders.append(p)
+        folderDraft = ""
+    }
+
+    private func pickApps(_ b: Binding<Boundary>) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls where !b.wrappedValue.apps.contains(where: { $0.path == url.path }) {
+            b.wrappedValue.apps.append(BlockedApp(name: url.deletingPathExtension().lastPathComponent, path: url.path))
+        }
+    }
+
+    private func pickFolders(_ b: Binding<Boundary>) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = URL(fileURLWithPath: model.home)
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls {
+            let p = Folders.toTilde(url.path, home: model.home)
+            if !b.wrappedValue.folders.contains(p) { b.wrappedValue.folders.append(p) }
+        }
+    }
+}

@@ -149,11 +149,15 @@ struct BlockedAlertView: View {
             guard let until = attempt.availableAt else { return "\(attempt.app) is paused while you focus." }
             return "\(attempt.app) is paused until \(until.formatted(.dateTime.hour().minute()))."
         }
-        guard let next = attempt.availableAt else { return "You're off the clock." }
+        let boundary = attempt.reason.flatMap { $0.hasPrefix("boundary:") ? String($0.dropFirst(9)) : nil }
+        guard let next = attempt.availableAt else {
+            return boundary.map { "Your \($0) boundary is on." } ?? "You're off the clock."
+        }
         let cal = Calendar.current
         let when = cal.isDateInToday(next) ? "until " + next.formatted(.dateTime.hour().minute())
             : cal.isDateInTomorrow(next) ? "until tomorrow at " + next.formatted(.dateTime.hour().minute())
             : "until " + next.formatted(.dateTime.weekday(.wide).hour().minute())
+        if let boundary { return "Your \(boundary) boundary is on \(when)." }
         return "You're off the clock \(when)."
     }
 }

@@ -100,9 +100,12 @@ public struct DaemonStatus: Codable {
     public var blockedSites: Int
     public var message: String?
     public var focus: FocusSession?
+    /// names of the boundaries blocking now, Work included
+    public var activeBoundaries: [String]?
 
     public init(updatedAt: Date, enabled: Bool, blocking: Bool, workTime: Bool, nextChange: Date?,
-                unlock: UnlockState?, pendingWaiting: Bool, lockedFolders: [String], blockedSites: Int, message: String?, focus: FocusSession? = nil) {
+                unlock: UnlockState?, pendingWaiting: Bool, lockedFolders: [String], blockedSites: Int, message: String?,
+                focus: FocusSession? = nil, activeBoundaries: [String]? = nil) {
         self.updatedAt = updatedAt
         self.enabled = enabled
         self.blocking = blocking
@@ -114,7 +117,10 @@ public struct DaemonStatus: Codable {
         self.blockedSites = blockedSites
         self.message = message
         self.focus = focus
+        self.activeBoundaries = activeBoundaries
     }
+
+    public var anyBlocking: Bool { blocking }
 }
 
 public enum Store {
