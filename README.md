@@ -16,6 +16,7 @@ Outside your working hours it quits work apps as soon as they open, locks work f
 - **Shows what you tried.** Open something blocked and you get an alert, with a reminder of what you'd rather be doing.
 - **Focus on demand.** Block your distractions (YouTube, Reddit and so on) for 25 minutes, 1 hour or 2 hours at any time of day. Ending early needs the phrase and a countdown.
 - **Tracks your progress** with streaks, slips and wins on the Insights page.
+- **Swaps your Dock.** Give a boundary its own Dock and, during its hours, the Dock shows just those apps. Your own Dock comes back afterwards.
 - **Has an MCP server** so other tools can change what's blocked or start a Focus session. It has no unlock tool.
 
 Getting round it is deliberately a bit annoying. Unlocking means typing a phrase, then sitting through a 10-second "Are you sure?" countdown. Changes that loosen things, made outside working hours, wait until you unlock or your next work period starts.
@@ -37,12 +38,15 @@ These use demo data.
 | Insights | You |
 |---|---|
 | ![Insights](docs/screenshots/insights.png) | ![Profile](docs/screenshots/profile.png) |
-| **Working hours** | **Distracting sites** |
-| ![Working hours](docs/screenshots/working-hours.png) | ![Distracting sites](docs/screenshots/distracting-sites.png) |
+| **A boundary's hours** | **A boundary's Dock** |
+| ![A boundary's hours](docs/screenshots/working-hours.png) | ![A boundary's Dock](docs/screenshots/dock.png) |
+| **Distracting sites** | |
+| ![Distracting sites](docs/screenshots/distracting-sites.png) | |
 
 ## What you can change
 
 - **Working hours** for each day of the week, plus time off and one-off work days.
+- **A Dock for each boundary**, if you want one. Pick its apps, or copy your current Dock.
 - **Apps, folders and websites** to block. Folders can be patterns, like `~/Projects/client-*`. It starts off with Teams and Outlook, so remove whatever you don't want.
 - **Distracting apps and sites** for Focus sessions, and which of them a session blocks.
 - **The unlock phrase** and how long an unlock lasts (60 minutes to begin with).

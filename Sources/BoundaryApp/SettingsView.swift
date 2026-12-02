@@ -567,6 +567,7 @@ struct BoundaryPane: View {
     }
 
     private func form(_ b: Binding<Boundary>) -> some View {
+        ScrollViewReader { proxy in
         Form {
             Section {
                 VStack(spacing: 8) {
@@ -663,7 +664,7 @@ struct BoundaryPane: View {
                         RemoveButton { b.wrappedValue.apps.removeAll { $0.id == app.id } }
                     }
                 }
-                HStack { Spacer(); Button("Add App…") { pickApps(b) } }
+                HStack { Spacer(); Button("Add App…") { pickApps(b, into: \.apps) } }
             }
 
             Section("Websites") {
@@ -703,6 +704,29 @@ struct BoundaryPane: View {
             }
 
             Section {
+                if b.wrappedValue.dock.isEmpty { EmptyRow(text: "Leaves your Dock alone") }
+                ForEach(b.wrappedValue.dock) { app in
+                    HStack(spacing: 10) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: app.path)).resizable().frame(width: 24, height: 24)
+                        Text(app.name)
+                        Spacer()
+                        RemoveButton { b.wrappedValue.dock.removeAll { $0.id == app.id } }
+                    }
+                }
+                .onMove { b.wrappedValue.dock.move(fromOffsets: $0, toOffset: $1) }
+                HStack {
+                    Spacer()
+                    Button("Use Current Dock") { b.wrappedValue.dock = DockSwitcher.currentApps() }
+                    Button("Add App…") { pickApps(b, into: \.dock) }
+                }
+            } header: {
+                Text("Dock").id("dock")
+            } footer: {
+                Text(b.wrappedValue.when == .always ? "While this boundary is on, your Dock shows just these apps. Your own Dock comes back afterwards." : "During this boundary's hours, your Dock shows just these apps. Your own Dock comes back afterwards.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+
+            Section {
                 HStack {
                     Spacer()
                     Button("Delete Boundary", role: .destructive) {
@@ -713,6 +737,12 @@ struct BoundaryPane: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear {
+            // for screenshots, BOUNDARY_SCROLL=dock
+            guard let target = ProcessInfo.processInfo.environment["BOUNDARY_SCROLL"] else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { proxy.scrollTo(target, anchor: .top) }
+        }
+        }
     }
 
     private func addSite(_ b: Binding<Boundary>) {
@@ -728,14 +758,14 @@ struct BoundaryPane: View {
         folderDraft = ""
     }
 
-    private func pickApps(_ b: Binding<Boundary>) {
+    private func pickApps(_ b: Binding<Boundary>, into list: WritableKeyPath<Boundary, [BlockedApp]>) {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.application]
         panel.allowsMultipleSelection = true
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         guard panel.runModal() == .OK else { return }
-        for url in panel.urls where !b.wrappedValue.apps.contains(where: { $0.path == url.path }) {
-            b.wrappedValue.apps.append(BlockedApp(name: url.deletingPathExtension().lastPathComponent, path: url.path))
+        for url in panel.urls where !b.wrappedValue[keyPath: list].contains(where: { $0.path == url.path }) {
+            b.wrappedValue[keyPath: list].append(BlockedApp(name: url.deletingPathExtension().lastPathComponent, path: url.path))
         }
     }
 

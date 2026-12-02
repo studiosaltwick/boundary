@@ -23,12 +23,17 @@ final class AppModel: ObservableObject {
     private var timer: Timer?
     private let blockedAlerts = BlockedAlertController()
     private let endOfDay = EndOfDayWarning()
+    private let dock = DockSwitcher()
 
     init() {
         let c = Self.loadConfig()
         config = c
         savedConfig = c
         refresh()
+        // for screenshots, BOUNDARY_PAGE=<boundary name>
+        if let name = ProcessInfo.processInfo.environment["BOUNDARY_PAGE"] {
+            boundary = c.boundaries.first { $0.name == name }?.id
+        }
         if ProcessInfo.processInfo.environment["BOUNDARY_PREVIEW_WARNING"] != nil {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 guard let self else { return }
@@ -51,6 +56,7 @@ final class AppModel: ObservableObject {
         status = Store.read(DaemonStatus.self, from: Paths.status)
         insights = Insights.compute(EventLog.readAll(), now: now, forgiveAccidents: config.forgiveAccidents)
         if daemonRunning { endOfDay.check(status: status, model: self) }
+        dock.update(active: activeConfig.boundaries.filter { $0.isInHours(at: now) })
         // mcp server etc can change things too. don't clobber edits
         if !hasChanges {
             let onDisk = Self.loadConfig()

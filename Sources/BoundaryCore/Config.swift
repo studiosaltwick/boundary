@@ -90,10 +90,12 @@ public struct Boundary: Codable, Hashable, Identifiable {
     public var apps: [BlockedApp]
     public var folders: [String]
     public var websites: [String]
+    /// the Dock's apps during its hours. empty leaves the Dock alone
+    public var dock: [BlockedApp]
 
     public init(id: UUID = UUID(), name: String, enabled: Bool = true, when: When = .outsideHours,
                 week: [WorkHours] = Boundary.standardWeek, overrides: [DateOverride] = [],
-                apps: [BlockedApp] = [], folders: [String] = [], websites: [String] = []) {
+                apps: [BlockedApp] = [], folders: [String] = [], websites: [String] = [], dock: [BlockedApp] = []) {
         self.id = id
         self.name = name
         self.enabled = enabled
@@ -103,6 +105,7 @@ public struct Boundary: Codable, Hashable, Identifiable {
         self.apps = apps
         self.folders = folders
         self.websites = websites
+        self.dock = dock
     }
 
     public init(from decoder: Decoder) throws {
@@ -116,6 +119,7 @@ public struct Boundary: Codable, Hashable, Identifiable {
         apps = try c.decodeIfPresent([BlockedApp].self, forKey: .apps) ?? []
         folders = try c.decodeIfPresent([String].self, forKey: .folders) ?? []
         websites = try c.decodeIfPresent([String].self, forKey: .websites) ?? []
+        dock = try c.decodeIfPresent([BlockedApp].self, forKey: .dock) ?? []
     }
 
     public var isWork: Bool { id == Boundary.workID }

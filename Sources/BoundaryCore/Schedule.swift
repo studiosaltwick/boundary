@@ -58,6 +58,11 @@ extension Boundary {
         }
     }
 
+    /// in its hours, or all the time for `.always`. when its Dock shows
+    public func isInHours(at now: Date, calendar: Calendar = .current) -> Bool {
+        enabled && (when == .always || Schedule.isWithinHours(now, of: self, calendar: calendar))
+    }
+
     /// when it next starts or stops blocking. nil if only its switch changes that
     public func nextChange(after now: Date, calendar: Calendar = .current) -> Date? {
         guard enabled, when != .always else { return nil }
