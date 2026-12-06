@@ -12,6 +12,9 @@ PLIST=/Library/LaunchDaemons/local.boundary.daemon.plist
 LABEL=local.boundary.daemon
 BIN="$DIR/BoundaryAgent.app/Contents/MacOS/boundaryd"
 CMD="${1:-help}"
+TLS="$DIR/tls"
+CA_NAME="Boundary Local Blocker"
+SYSKC=/Library/Keychains/System.keychain
 
 need_root() {
     if [[ $EUID -ne 0 ]]; then
@@ -34,6 +37,50 @@ as_user() { # run a command in the user's login session
     launchctl asuser "$(id -u "$u")" sudo -u "$u" "$@"
 }
 
+# a CA only this machine trusts, for https only, so the block page can be
+# served over https and preloads told apart from visits. key stays root-only
+setup_ca() {
+    install -d -o root -g wheel -m 700 "$TLS"
+    if [[ ! -f "$TLS/ca.pem" || ! -f "$TLS/ca.key" ]]; then
+        rm -f "$TLS"/leaf.*
+        local cnf; cnf="$(mktemp)"
+        cat > "$cnf" <<CNF
+[req]
+distinguished_name=dn
+x509_extensions=ca
+prompt=no
+[dn]
+CN=$CA_NAME
+O=Boundary
+[ca]
+basicConstraints=critical,CA:TRUE,pathlen:0
+keyUsage=critical,keyCertSign,cRLSign
+subjectKeyIdentifier=hash
+CNF
+        /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
+            -keyout "$TLS/ca.key" -out "$TLS/ca.pem" -config "$cnf" 2>/dev/null
+        rm -f "$cnf"
+        chmod 600 "$TLS/ca.key"
+        chmod 644 "$TLS/ca.pem"
+    fi
+    if security verify-cert -c "$TLS/ca.pem" -p ssl -l -L -q >/dev/null 2>&1; then
+        echo "✓ Local certificate already trusted"
+        return
+    fi
+    echo "macOS will ask you to approve Boundary's local certificate (lets it tell page preloads from real visits)."
+    security delete-certificate -c "$CA_NAME" "$SYSKC" >/dev/null 2>&1 || true
+    if security add-trusted-cert -d -r trustRoot -p ssl -k "$SYSKC" "$TLS/ca.pem"; then
+        echo "✓ Local certificate trusted"
+    else
+        echo "! Certificate not trusted; blocking still works, but page preloads may count as visits."
+    fi
+}
+
+remove_ca() {
+    [[ -f "$TLS/ca.pem" ]] && security remove-trusted-cert -d "$TLS/ca.pem" >/dev/null 2>&1 || true
+    while security delete-certificate -c "$CA_NAME" "$SYSKC" >/dev/null 2>&1; do :; done
+}
+
 case "$CMD" in
 install)
     need_root
@@ -47,6 +94,7 @@ install)
     rm -rf "$DIR/BoundaryAgent.app" "$DIR/bin"
     cp -R "$PREFIX/BoundaryAgent.app" "$DIR/"
     chown -R root:wheel "$DIR/BoundaryAgent.app"
+    setup_ca
 
     cat > "$PLIST" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -93,6 +141,7 @@ uninstall)
     launchctl bootout "system/$LABEL" 2>/dev/null || true
     [[ -x "$BIN" ]] && "$BIN" --user "$U" --release-all || true
     rm -f "$PLIST"
+    remove_ca
     rm -rf "$DIR"
     as_user "$U" osascript -e 'quit app "Boundary"' >/dev/null 2>&1 || true
     rm -rf /Applications/Boundary.app

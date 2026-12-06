@@ -135,6 +135,11 @@ final class Enforcer {
         let focusApps = active.focusApps.filter { f in focusKeys.contains(f.path) && !workApps.contains { $0.path == f.path } }
         focusAppPaths = Set(focusApps.map { ($0.path as NSString).standardizingPath })
         blockedApps = workApps + focusApps
+        attemptLock.lock()
+        let nowBlocked = blockedHosts.union(focusHosts).map { "site:" + $0 }
+            + blockedApps.map { "app:" + ($0.path as NSString).standardizingPath }
+        blockedSince = Dictionary(uniqueKeysWithValues: nowBlocked.map { ($0, blockedSince[$0] ?? now) })
+        attemptLock.unlock()
         if blockedApps.isEmpty { termSent.removeAll(); loggedStops.removeAll() } else { stopApps(blockedApps) }
 
         save(state, to: Paths.state)
@@ -237,7 +242,13 @@ final class Enforcer {
 
     // MARK: - Websites
 
+    /// called when the blocked hostnames change (and once at start)
+    var onBlockedHosts: (([String]) -> Void)?
+    private var lastBlockedHosts: [String]?
+
     func applyHosts(_ sites: [String]) {
+        let expanded = Hosts.expand(sites)
+        if expanded != lastBlockedHosts { lastBlockedHosts = expanded; onBlockedHosts?(expanded) }
         let url = Paths.hostsFile
         let original = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
         let updated = Hosts.render(original, sites: sites)
@@ -364,9 +375,16 @@ final class Enforcer {
     private var hostOwner: [String: Boundary] = [:]
     private var appOwner: [String: Boundary] = [:]
     private var siteSeen: [String: Date] = [:]
+    /// when each thing started being blocked; what was already open then isn't a slip
+    private var blockedSince: [String: Date] = [:]
+    private let startGrace: TimeInterval = 120
+
+    private func inGrace(_ key: String, _ now: Date) -> Bool {
+        blockedSince[key].map { now.timeIntervalSince($0) < startGrace } ?? false
+    }
 
     // listener threads call this
-    func recordSiteAttempt(_ host: String) {
+    func recordSiteAttempt(_ host: String, source: () -> String? = { nil }) {
         let now = Date()
         attemptLock.lock()
         let isFocus = !blockedHosts.contains(host) && focusHosts.contains(host)
@@ -374,16 +392,19 @@ final class Enforcer {
         let focus = currentFocus
         let b = hostOwner[host]
         let recent = siteSeen[host].map { now.timeIntervalSince($0) < 600 } ?? false
+        let grace = inGrace("site:" + host, now)
         if blocked && !recent { siteSeen[host] = now }
         attemptLock.unlock()
         // browsers retry + preconnect, 1 per site per 10 min
         guard blocked, !recent, !dryRun else { return }
+        if grace { log("Closed \(host), already open when blocking began"); return }
         let display = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+        let from = source()
         let config = Store.read(Config.self, from: Paths.activeConfig) ?? Config.makeDefault()
         let available = isFocus ? focus?.until : b.flatMap { $0.nextChange(after: now) }
         save(BlockedAttempt(app: display, at: now, availableAt: available, reason: reason(isFocus, b)), to: Paths.attempt)
-        EventLog.append(BoundaryEvent(.siteBlocked, at: now, detail: display, context: isFocus ? "focus" : nil))
-        log("Blocked visit to \(display)")
+        EventLog.append(BoundaryEvent(.siteBlocked, at: now, detail: display, context: isFocus ? "focus" : nil, source: from))
+        log("Blocked visit to \(display) from \(from ?? "unknown app")")
     }
 
     /// "focus", "boundary:Home", or nil for Work outside hours
@@ -398,6 +419,7 @@ final class Enforcer {
         defer { attemptLock.unlock() }
         if let last = lastAttempt, last.name == name, now.timeIntervalSince(last.at) < 5 { return }
         lastAttempt = (name, now)
+        if inGrace("app:" + path, now) { log("Closed \(name), already open when blocking began"); return }
         let b = appOwner[path]
         let isFocus = b == nil && focusAppPaths.contains(path)
         let config = Store.read(Config.self, from: Paths.activeConfig) ?? Config.makeDefault()

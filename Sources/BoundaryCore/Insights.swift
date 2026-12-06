@@ -23,9 +23,12 @@ public struct BoundaryEvent: Codable, Equatable {
     public var detail: String?
     /// "focus" = leave it out of work stats
     public var context: String?
+    /// app that made a site attempt, when it could be found
+    public var source: String?
 
-    public init(_ kind: Kind, at: Date = Date(), detail: String? = nil, context: String? = nil) {
+    public init(_ kind: Kind, at: Date = Date(), detail: String? = nil, context: String? = nil, source: String? = nil) {
         self.kind = kind
+        self.source = source
         self.at = at
         self.detail = detail
         self.context = context
@@ -46,7 +49,7 @@ public struct BoundaryEvent: Codable, Equatable {
         case .unlockCancelled: return "Cancelled an unlock"
         case .relockedEarly: return "Locked again early"
         case .settingsLoosened: return "Loosened settings out of hours"
-        case .siteBlocked: return "Tried to visit \(detail ?? "a blocked site")"
+        case .siteBlocked: return "Tried to visit \(detail ?? "a blocked site")" + (source.map { " from \($0)" } ?? "")
         case .extended: return "Worked late (+\(detail ?? "?") min)"
         case .focusStarted: return "Started focusing (\(detail ?? "?") min)"
         case .focusCompleted: return "Finished a focus session"

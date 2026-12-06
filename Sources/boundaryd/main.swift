@@ -47,9 +47,13 @@ if !dryRun && !once { EventLog.append(BoundaryEvent(.started)) }
 
 var siteListener: SiteListener?
 if !dryRun && !once {
-    siteListener = SiteListener { enforcer.recordSiteAttempt($0) }
+    siteListener = SiteListener { enforcer.recordSiteAttempt($0, source: $1) }
     let failed = siteListener!.start()
     if !failed.isEmpty { enforcer.log("Website attempts won't be logged on \(failed.joined(separator: ", ")) (port in use)") }
+    enforcer.log(siteListener!.servingTLS
+        ? "Serving https block page, preloads won't count as visits"
+        : "Local CA not trusted, every https connection counts as a visit (reinstall to fix)")
+    enforcer.onBlockedHosts = { [weak siteListener] in siteListener?.update(hosts: $0) }
 }
 enforcer.log("boundaryd started for \(user) (\(home))\(dryRun ? " [dry-run]" : "")")
 

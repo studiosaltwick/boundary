@@ -1,28 +1,120 @@
 import Darwin
 import Foundation
+import Network
+import Security
 
-/// sits on loopback :80/:443, Host header or SNI says which site was tried
-/// no cert, so https just gets closed
+/// sits on loopback :80/:443, the Host header says which site was tried.
+/// with the local CA trusted, https is served for real so a preconnect
+/// (handshake, no request) or prefetch doesn't count as a visit.
+/// without it, https falls back to SNI and every connection counts
 final class SiteListener {
-    private let onAttempt: (String) -> Void
+    /// host, and a lookup of the app that tried (run it before the connection closes)
+    private let onAttempt: (String, () -> String?) -> Void
     private let queue = DispatchQueue(label: "boundary.sites", attributes: .concurrent)
+    private let control = DispatchQueue(label: "boundary.tls")
+    private let httpPort: UInt16, tlsPort: UInt16
+    private var tlsListeners: [NWListener] = []
+    private var tlsHosts: [String]?
+    private(set) var servingTLS = false
 
-    init(onAttempt: @escaping (String) -> Void) {
+    init(httpPort: UInt16 = 80, tlsPort: UInt16 = 443, onAttempt: @escaping (String, () -> String?) -> Void) {
+        self.httpPort = httpPort
+        self.tlsPort = tlsPort
         self.onAttempt = onAttempt
     }
 
     /// returns what wouldn't bind (local web server, usually)
     @discardableResult
-    func start() -> [String] {
+    func start(hosts: [String] = []) -> [String] {
         var failed: [String] = []
-        for (family, port) in [(AF_INET, 80), (AF_INET, 443), (AF_INET6, 80), (AF_INET6, 443)] {
-            guard let fd = bindLoopback(family: family, port: UInt16(port)) else {
-                failed.append("\(family == AF_INET ? "127.0.0.1" : "[::1]"):\(port)")
-                continue
+        if let identity = LocalCA.identity(for: hosts) {
+            servingTLS = true
+            tlsHosts = hosts
+            control.sync { failed += serveTLS(identity) }
+        }
+        let ports = servingTLS ? [httpPort] : [httpPort, tlsPort]
+        for family in [AF_INET, AF_INET6] {
+            for port in ports {
+                guard let fd = bindLoopback(family: family, port: port) else {
+                    failed.append("\(family == AF_INET ? "127.0.0.1" : "[::1]"):\(port)")
+                    continue
+                }
+                Thread.detachNewThread { [weak self] in self?.acceptLoop(fd, tls: port == self?.tlsPort) }
             }
-            Thread.detachNewThread { [weak self] in self?.acceptLoop(fd, tls: port == 443) }
         }
         return failed
+    }
+
+    /// blocked sites changed: re-sign so the cert covers them
+    func update(hosts: [String]) {
+        guard servingTLS else { return }
+        control.async { [self] in
+            guard hosts != tlsHosts, let identity = LocalCA.identity(for: hosts) else { return }
+            tlsHosts = hosts
+            let failed = serveTLS(identity)
+            if !failed.isEmpty { FileHandle.standardError.write(Data("TLS listener failed on \(failed)\n".utf8)) }
+        }
+    }
+
+    // MARK: - https, served
+
+    /// on `control`. no per-SNI cert picking in Network.framework, so a new identity means new listeners
+    private func serveTLS(_ identity: SecIdentity) -> [String] {
+        let old = tlsListeners
+        let gone = DispatchGroup()
+        for l in old {
+            gone.enter()
+            l.stateUpdateHandler = { if case .cancelled = $0 { gone.leave() } }
+            l.cancel()
+        }
+        _ = gone.wait(timeout: .now() + 2)
+        tlsListeners = []
+
+        var failed: [String] = []
+        for host in ["127.0.0.1", "::1"] {
+            let tls = NWProtocolTLS.Options()
+            guard let sid = sec_identity_create(identity) else { return ["\(host):\(tlsPort)"] }
+            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, sid)
+            sec_protocol_options_add_tls_application_protocol(tls.securityProtocolOptions, "http/1.1")
+            let params = NWParameters(tls: tls)
+            params.requiredLocalEndpoint = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: tlsPort)!)
+            params.allowLocalEndpointReuse = true
+            let ready = DispatchSemaphore(value: 0)
+            var ok = false
+            guard let l = try? NWListener(using: params) else { failed.append("\(host):\(tlsPort)"); continue }
+            l.stateUpdateHandler = { state in
+                switch state {
+                case .ready: ok = true; ready.signal()
+                case .failed, .cancelled: ready.signal()
+                default: break
+                }
+            }
+            l.newConnectionHandler = { [weak self] c in self?.handleTLS(c) }
+            l.start(queue: queue)
+            _ = ready.wait(timeout: .now() + 2)
+            if ok { tlsListeners.append(l) } else { l.cancel(); failed.append("\(host):\(tlsPort)") }
+        }
+        return failed
+    }
+
+    private func handleTLS(_ c: NWConnection) {
+        c.start(queue: queue)
+        // preconnects sit idle until the browser drops them
+        queue.asyncAfter(deadline: .now() + 30) { c.cancel() }
+        c.receive(minimumIncompleteLength: 1, maximumLength: 16384) { [weak self] data, _, _, _ in
+            guard let self, let data, !data.isEmpty else { c.cancel(); return }
+            let port: UInt16? = if case .hostPort(_, let p) = c.endpoint { p.rawValue } else { nil }
+            let response = self.respond(to: Array(data), clientPort: port, serverPort: self.tlsPort)
+            c.send(content: Data(response.utf8), completion: .contentProcessed { _ in c.cancel() })
+        }
+    }
+
+    /// counts the attempt unless it's a prefetch, returns the block page
+    private func respond(to data: [UInt8], clientPort: UInt16?, serverPort: UInt16) -> String {
+        let req = Self.parseRequest(data)
+        if let host = req.host, !req.prefetch { onAttempt(host, Self.source(clientPort, serverPort)) }
+        let page = Self.blockPage(host: req.host ?? "This site")
+        return "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(page.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + page
     }
 
     private func bindLoopback(family: Int32, port: UInt16) -> Int32? {
@@ -69,24 +161,48 @@ final class SiteListener {
         guard n > 0 else { return }
         let data = Array(buf[0..<n])
 
+        let port = Self.peerPort(fd)
         if tls {
-            if let host = Self.sniHost(data) { onAttempt(host) }
+            if let host = Self.sniHost(data) { onAttempt(host, Self.source(port, tlsPort)) }
             return
         }
-        let host = Self.httpHost(data)
-        if let host { onAttempt(host) }
-        let page = Self.blockPage(host: host ?? "This site")
-        let response = "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(page.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + page
+        let response = respond(to: data, clientPort: port, serverPort: httpPort)
         _ = response.withCString { send(fd, $0, strlen($0), 0) }
     }
 
-    static func httpHost(_ d: [UInt8]) -> String? {
-        guard let text = String(bytes: d, encoding: .utf8) else { return nil }
-        for line in text.split(separator: "\r\n") where line.lowercased().hasPrefix("host:") {
-            let v = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            return String(v.split(separator: ":").first ?? Substring(v)).lowercased()
+    private static func source(_ clientPort: UInt16?, _ serverPort: UInt16) -> () -> String? {
+        { clientPort.flatMap { PeerProcess.name(clientPort: $0, serverPort: serverPort) } }
+    }
+
+    private static func peerPort(_ fd: Int32) -> UInt16? {
+        var ss = sockaddr_storage()
+        var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let ok = withUnsafeMutablePointer(to: &ss) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { getpeername(fd, $0, &len) } }
+        guard ok == 0 else { return nil }
+        let family = Int32(ss.ss_family)
+        return withUnsafePointer(to: &ss) { p -> UInt16? in
+            switch family {
+            case AF_INET: return p.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin_port) }
+            case AF_INET6: return p.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { UInt16(bigEndian: $0.pointee.sin6_port) }
+            default: return nil
+            }
         }
-        return nil
+    }
+
+    /// Host, and whether Chrome/Safari marked it as a speculative load
+    static func parseRequest(_ d: [UInt8]) -> (host: String?, prefetch: Bool) {
+        guard let text = String(bytes: d, encoding: .utf8) else { return (nil, false) }
+        var host: String?, prefetch = false
+        for line in text.split(separator: "\r\n") {
+            let l = line.lowercased()
+            if l.hasPrefix("host:") {
+                let v = l.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                host = String(v.split(separator: ":").first ?? Substring(v))
+            } else if l.hasPrefix("sec-purpose:") || l.hasPrefix("purpose:") || l.hasPrefix("x-moz:") {
+                if l.contains("prefetch") || l.contains("prerender") { prefetch = true }
+            }
+        }
+        return (host, prefetch)
     }
 
     /// SNI out of a ClientHello
