@@ -144,6 +144,9 @@ public struct Config: Codable, Equatable {
     /// first accidental open each day isn't a slip
     public var forgiveAccidents: Bool = true
 
+    /// typed to end a focus session early
+    public static let endFocusPhrase = "I am choosing to stop focusing early"
+
     public static let weekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
 
     public static func defaultWork() -> Boundary {

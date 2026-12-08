@@ -202,10 +202,11 @@ struct MenuView: View {
 
     private func phraseForm(_ c: Config, prompt: String, confirm: String, purpose: AppModel.CountdownPurpose,
                             cancel: @escaping () -> Void) -> some View {
-        let ready = Phrase.matches(model.phrase, c.unlockPhrase)
+        let target = purpose == .endFocus ? Config.endFocusPhrase : c.unlockPhrase
+        let ready = Phrase.matches(model.phrase, target)
         return VStack(alignment: .leading, spacing: 8) {
             Text(prompt).font(.callout).foregroundStyle(.secondary)
-            Text(c.unlockPhrase)
+            Text(target)
                 .font(.callout.italic())
                 .textSelection(.disabled)
                 .fixedSize(horizontal: false, vertical: true)

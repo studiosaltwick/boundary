@@ -200,7 +200,7 @@ final class Enforcer {
             log("Focus started for \(minutes) min")
         case .endFocus:
             guard let f = state.focus else { break }
-            guard Phrase.matches(req.phrase ?? "", config.unlockPhrase) else {
+            guard Phrase.matches(req.phrase ?? "", Config.endFocusPhrase) else {
                 say("That phrase didn't match. Still focusing.")
                 break
             }
@@ -400,7 +400,6 @@ final class Enforcer {
         if grace { log("Closed \(host), already open when blocking began"); return }
         let display = host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
         let from = source()
-        let config = Store.read(Config.self, from: Paths.activeConfig) ?? Config.makeDefault()
         let available = isFocus ? focus?.until : b.flatMap { $0.nextChange(after: now) }
         save(BlockedAttempt(app: display, at: now, availableAt: available, reason: reason(isFocus, b)), to: Paths.attempt)
         EventLog.append(BoundaryEvent(.siteBlocked, at: now, detail: display, context: isFocus ? "focus" : nil, source: from))
@@ -422,7 +421,6 @@ final class Enforcer {
         if inGrace("app:" + path, now) { log("Closed \(name), already open when blocking began"); return }
         let b = appOwner[path]
         let isFocus = b == nil && focusAppPaths.contains(path)
-        let config = Store.read(Config.self, from: Paths.activeConfig) ?? Config.makeDefault()
         let available = isFocus ? currentFocus?.until : b.flatMap { $0.nextChange(after: now) }
         save(BlockedAttempt(app: name, at: now, availableAt: available, reason: reason(isFocus, b)), to: Paths.attempt)
         EventLog.append(BoundaryEvent(.appBlocked, at: now, detail: name, context: isFocus ? "focus" : nil))

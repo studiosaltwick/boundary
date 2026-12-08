@@ -127,7 +127,7 @@ final class AppModel: ObservableObject {
     private var countdownWork: DispatchWorkItem?
 
     func startCountdown(_ purpose: CountdownPurpose = .unlock) {
-        guard Phrase.matches(phrase, activePhrase) else {
+        guard Phrase.matches(phrase, purpose == .endFocus ? Config.endFocusPhrase : activePhrase) else {
             notice = "That phrase doesn't match."
             return
         }
