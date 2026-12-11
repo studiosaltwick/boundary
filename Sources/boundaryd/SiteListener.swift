@@ -109,10 +109,10 @@ final class SiteListener {
         }
     }
 
-    /// counts the attempt unless it's a prefetch, returns the block page
+    /// counts the attempt only if the user did it, returns the block page
     private func respond(to data: [UInt8], clientPort: UInt16?, serverPort: UInt16) -> String {
         let req = Self.parseRequest(data)
-        if let host = req.host, !req.prefetch { onAttempt(host, Self.source(clientPort, serverPort)) }
+        if let host = req.host, req.byUser { onAttempt(host, Self.source(clientPort, serverPort)) }
         let page = Self.blockPage(host: req.host ?? "This site")
         return "HTTP/1.1 403 Forbidden\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(page.utf8.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" + page
     }
@@ -189,20 +189,27 @@ final class SiteListener {
         }
     }
 
-    /// Host, and whether Chrome/Safari marked it as a speculative load
-    static func parseRequest(_ d: [UInt8]) -> (host: String?, prefetch: Bool) {
+    /// Host, and whether the user asked for it. prefetches don't count, and an open
+    /// tab polling or reloading itself has no Sec-Fetch-User, only a click or typed URL does
+    static func parseRequest(_ d: [UInt8]) -> (host: String?, byUser: Bool) {
         guard let text = String(bytes: d, encoding: .utf8) else { return (nil, false) }
-        var host: String?, prefetch = false
+        var host: String?, prefetch = false, mode: String?, user = false
         for line in text.split(separator: "\r\n") {
             let l = line.lowercased()
+            let v = l.split(separator: ":", maxSplits: 1).last.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
             if l.hasPrefix("host:") {
-                let v = l.dropFirst(5).trimmingCharacters(in: .whitespaces)
                 host = String(v.split(separator: ":").first ?? Substring(v))
             } else if l.hasPrefix("sec-purpose:") || l.hasPrefix("purpose:") || l.hasPrefix("x-moz:") {
                 if l.contains("prefetch") || l.contains("prerender") { prefetch = true }
+            } else if l.hasPrefix("sec-fetch-mode:") {
+                mode = v
+            } else if l.hasPrefix("sec-fetch-user:") {
+                user = v == "?1"
             }
         }
-        return (host, prefetch)
+        // no Sec-Fetch at all: an old browser or another app, count it as before
+        let byUser = !prefetch && (mode == nil || (mode == "navigate" && user))
+        return (host, byUser)
     }
 
     /// SNI out of a ClientHello
